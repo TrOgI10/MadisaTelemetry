@@ -1,4 +1,4 @@
-# ==============================================================================
+﻿# ==============================================================================
 # MADISA TELEMETRY - AGENTE TPV GENÉRICO - ORIGINAL
 # ==============================================================================
 param (
@@ -20,7 +20,7 @@ function Write-AgentLog ([string]$msg) {
     "[$timestamp] $msg" | Out-File -FilePath $logFile -Append -Encoding UTF8
 }
 
-function Escape-JsonString ([string]$val) {
+function ConvertTo-EscapedJsonString ([string]$val) {
     if ($null -eq $val) { return "" }
     return $val.Replace('\', '\\').Replace('"', '\"').Replace("`r", " ").Replace("`n", " ")
 }
@@ -457,7 +457,7 @@ try {
     $apiUrl = "https://firestore.googleapis.com/v1/projects/$ProjectId/databases/(default)/documents/terminals/$docId"
     
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    $response = Invoke-RestMethod -Uri $apiUrl -Method Patch -Body ([System.Text.Encoding]::UTF8.GetBytes($firestorePayload)) -ContentType "application/json; charset=utf-8" -TimeoutSec 15
+    Invoke-RestMethod -Uri $apiUrl -Method Patch -Body ([System.Text.Encoding]::UTF8.GetBytes($firestorePayload)) -ContentType "application/json; charset=utf-8" -TimeoutSec 15
 
     Write-AgentLog "OK: Snapshot enviado correctamente a Firestore (Doc: $docId)"
 

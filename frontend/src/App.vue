@@ -1,4 +1,4 @@
-<script setup lang="ts">
+﻿<script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
 import { collection, onSnapshot, type Unsubscribe } from "firebase/firestore";
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
