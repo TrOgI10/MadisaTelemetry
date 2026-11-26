@@ -651,7 +651,7 @@ const activeFilterLabel = computed(() => {
                       'bg-rose-500 animate-pulse': selectedTerminalForModal.status === 'red' || selectedTerminalForModal.isOffline
                     }"
                   ></span>
-                  <h3 class="text-lg font-bold text-slate-900 dark:text-white">{{ selectedTerminalForModal.client_name }}</h3>
+                  <h3 class="text-lg font-bold text-slate-900 dark:text-white">{{ selectedTerminalForModal.client_id }}</h3>
                   <span 
                     v-if="selectedTerminalForModal.isOffline" 
                     class="text-[10px] font-bold px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-900/60 text-rose-700 dark:text-rose-300 border border-rose-300 dark:border-rose-700 uppercase animate-pulse"
@@ -660,7 +660,7 @@ const activeFilterLabel = computed(() => {
                   </span>
                 </div>
                 <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                  {{ selectedTerminalForModal.client_id }} · {{ selectedTerminalForModal.delegation }} · Terminal:
+                  {{ selectedTerminalForModal.client_name }} · {{ selectedTerminalForModal.delegation }} · Terminal:
                   <span class="font-mono font-bold text-[#1976d2] dark:text-blue-400">{{ selectedTerminalForModal.terminal_id }}</span>
                 </p>
               </div>

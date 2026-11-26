@@ -67,7 +67,7 @@ const lastShutdownBadge = computed(() => {
           {{ terminal.terminal_id }}
         </span>
         <span class="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-          {{ terminal.client_id }} · {{ terminal.delegation }}
+          {{ terminal.client_name }} · {{ terminal.delegation }}
         </span>
         <span
           v-if="terminal.hasClockSkew"
@@ -83,7 +83,7 @@ const lastShutdownBadge = computed(() => {
 
       <div class="flex items-center gap-2 mt-1.5 min-w-0">
         <h3 class="font-bold text-slate-900 dark:text-white text-base leading-snug truncate">
-          {{ terminal.client_name }}
+          {{ terminal.client_id }}
         </h3>
         <span
           v-if="lastShutdownBadge"
