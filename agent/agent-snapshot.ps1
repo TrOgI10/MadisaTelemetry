@@ -1,4 +1,4 @@
-﻿# ==============================================================================
+# ==============================================================================
 # MADISA TELEMETRY - AGENTE TPV / SERVIDOR v2.0.0
 # Compatible con Windows PowerShell 5.1+ y compilación autónoma (.exe)
 # ==============================================================================
@@ -316,6 +316,270 @@ function Test-ScheduledTaskExists {
     return ($LASTEXITCODE -eq 0)
 }
 
+$script:AllocatedConsole = $false
+$script:InteractiveWizardUsed = $false
+
+function Test-IsNonInteractiveProcess {
+    if ($Silent -or $Run -or $Uninstall) { return $true }
+    if (-not [Environment]::UserInteractive) { return $true }
+    try {
+        $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        if ($sid -eq 'S-1-5-18') { return $true } # NT AUTHORITY\SYSTEM
+    } catch {}
+    if ([Environment]::CommandLine -match '(?i)(^|\s)-NonI(nteractive)?(\s|$)') {
+        return $true
+    }
+    return $false
+}
+
+function Initialize-AgentConsole {
+    try {
+        if (-not [Console]::IsInputRedirected) {
+            $win32Type = 'Madisa.AgentNativeConsole' -as [type]
+            if (-not $win32Type) {
+                Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+namespace Madisa {
+    public static class AgentNativeConsole {
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool AllocConsole();
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool FreeConsole();
+        [DllImport("kernel32.dll")]
+        public static extern IntPtr GetConsoleWindow();
+    }
+}
+"@ -ErrorAction Stop
+            }
+
+            if ([Madisa.AgentNativeConsole]::GetConsoleWindow() -eq [IntPtr]::Zero) {
+                if ([Madisa.AgentNativeConsole]::AllocConsole()) {
+                    $script:AllocatedConsole = $true
+                    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+                    [Console]::InputEncoding  = $utf8NoBom
+                    [Console]::OutputEncoding = $utf8NoBom
+                    $inStream  = [Console]::OpenStandardInput()
+                    $outStream = [Console]::OpenStandardOutput()
+                    [Console]::SetIn((New-Object System.IO.StreamReader($inStream, $utf8NoBom)))
+                    $writer = New-Object System.IO.StreamWriter($outStream, $utf8NoBom)
+                    $writer.AutoFlush = $true
+                    [Console]::SetOut($writer)
+                    [Console]::SetError($writer)
+                }
+            } else {
+                try {
+                    [Console]::InputEncoding  = [System.Text.Encoding]::UTF8
+                    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+                } catch {}
+            }
+        }
+
+        try {
+            [Console]::Title = "Madisa Telemetry Agent v$CurrentVersion - Configuración"
+        } catch {}
+        return $true
+    } catch {
+        return $false
+    }
+}
+
+function Close-AgentConsole {
+    if ($script:AllocatedConsole) {
+        try {
+            [Madisa.AgentNativeConsole]::FreeConsole() | Out-Null
+        } catch {}
+        $script:AllocatedConsole = $false
+    }
+}
+
+function Write-WizardLine ([string]$text = "", [string]$color = "") {
+    try {
+        if ($color -and -not [Console]::IsOutputRedirected) {
+            $prevColor = [Console]::ForegroundColor
+            [Console]::ForegroundColor = [System.Enum]::Parse([System.ConsoleColor], $color)
+            [Console]::WriteLine($text)
+            [Console]::ForegroundColor = $prevColor
+            return
+        }
+    } catch {}
+    [Console]::WriteLine($text)
+}
+
+function Read-WizardPrompt ([string]$prompt) {
+    [Console]::Write($prompt)
+    $line = [Console]::ReadLine()
+    if ($null -eq $line) { return $null }
+    return $line
+}
+
+function Invoke-InteractiveConfigWizard {
+    param(
+        [string]$CurrentClientId,
+        [string]$CurrentClientName,
+        [string]$CurrentDelegation,
+        [string]$DeviceId
+    )
+
+    $delegationOptions = @(
+        @{ Index = "1"; Code = "PMI"; Label = "Palma" },
+        @{ Index = "2"; Code = "IBZ"; Label = "Ibiza" },
+        @{ Index = "3"; Code = "MAD"; Label = "Madrid" },
+        @{ Index = "4"; Code = "BCN"; Label = "Barcelona" },
+        @{ Index = "5"; Code = "MAH"; Label = "Menorca" }
+    )
+    $allowedCodes = @("PMI", "IBZ", "MAD", "BCN", "MAH")
+
+    $defaultClientId = if (-not [string]::IsNullOrWhiteSpace($CurrentClientId) -and $CurrentClientId.Trim() -ne "#") {
+        $CurrentClientId.Trim()
+    } else {
+        ""
+    }
+    $fallbackPcName = if ($env:COMPUTERNAME) { $env:COMPUTERNAME.Trim() } else { "TPV-01" }
+    $defaultClientName = if (-not [string]::IsNullOrWhiteSpace($CurrentClientName) -and $CurrentClientName.Trim() -ne "#") {
+        $CurrentClientName.Trim()
+    } else {
+        $fallbackPcName
+    }
+    $normDel = Resolve-DelegationCode $CurrentDelegation
+    $defaultDelegation = if ($normDel -in $allowedCodes) { $normDel } else { "PMI" }
+
+    while ($true) {
+        if (-not [Console]::IsOutputRedirected) {
+            try { [Console]::Clear() } catch {}
+        }
+        Write-WizardLine "==============================================================" "Cyan"
+        Write-WizardLine "   MADISA TELEMETRY AGENT v$CurrentVersion - ASISTENTE DE CONFIGURACIÓN" "Cyan"
+        Write-WizardLine "==============================================================" "Cyan"
+        Write-WizardLine "Device ID persistente: $DeviceId" "DarkGray"
+        Write-WizardLine ""
+
+        # 1. Código / Nombre de Cliente (client_id)
+        $chosenClientId = ""
+        while ($true) {
+            $promptId = if ($defaultClientId) {
+                "1) Código / Nombre de cliente (client_id) [$defaultClientId]: "
+            } else {
+                "1) Código / Nombre de cliente (client_id, obligatorio): "
+            }
+            $rawInput = Read-WizardPrompt $promptId
+            if ($null -eq $rawInput) {
+                throw "Entrada cancelada por el usuario."
+            }
+            $candidate = $rawInput.Trim()
+            if ([string]::IsNullOrWhiteSpace($candidate) -and $defaultClientId) {
+                $candidate = $defaultClientId
+            }
+            if ([string]::IsNullOrWhiteSpace($candidate) -or $candidate -eq "#") {
+                Write-WizardLine "   [!] El código de cliente (client_id) no puede quedar vacío." "Yellow"
+                continue
+            }
+            if ($candidate.Length -gt 80) {
+                Write-WizardLine "   [!] Máximo 80 caracteres permitidos." "Yellow"
+                continue
+            }
+            $chosenClientId = $candidate
+            break
+        }
+
+        Write-WizardLine ""
+
+        # 2. Nombre de Dispositivo (client_name)
+        $chosenClientName = ""
+        while ($true) {
+            $rawName = Read-WizardPrompt "2) Nombre de dispositivo / TPV (client_name) [$defaultClientName]: "
+            if ($null -eq $rawName) {
+                throw "Entrada cancelada por el usuario."
+            }
+            $candidateName = $rawName.Trim()
+            if ([string]::IsNullOrWhiteSpace($candidateName)) {
+                $candidateName = $defaultClientName
+            }
+            if ([string]::IsNullOrWhiteSpace($candidateName) -or $candidateName -eq "#") {
+                Write-WizardLine "   [!] El nombre de dispositivo (client_name) no puede quedar vacío." "Yellow"
+                continue
+            }
+            if ($candidateName.Length -gt 120) {
+                Write-WizardLine "   [!] Máximo 120 caracteres permitidos." "Yellow"
+                continue
+            }
+            $chosenClientName = $candidateName
+            break
+        }
+
+        Write-WizardLine ""
+
+        # 3. Delegación (PMI, IBZ, MAD, BCN, MAH)
+        Write-WizardLine "3) Selecciona la delegación:"
+        foreach ($opt in $delegationOptions) {
+            Write-WizardLine ("   [{0}] {1} - {2}" -f $opt.Index, $opt.Code, $opt.Label)
+        }
+
+        $chosenDelegation = ""
+        while ($true) {
+            $rawDel = Read-WizardPrompt "   Número (1-5) o código (PMI/IBZ/MAD/BCN/MAH) [$defaultDelegation]: "
+            if ($null -eq $rawDel) {
+                throw "Entrada cancelada por el usuario."
+            }
+            $delInput = $rawDel.Trim().ToUpperInvariant()
+            if ([string]::IsNullOrWhiteSpace($delInput)) {
+                $chosenDelegation = $defaultDelegation
+                break
+            }
+
+            $matchedOpt = $delegationOptions | Where-Object { $_.Index -eq $delInput } | Select-Object -First 1
+            if ($matchedOpt) {
+                $chosenDelegation = $matchedOpt.Code
+                break
+            }
+
+            $resolvedDel = Resolve-DelegationCode $delInput
+            if ($resolvedDel -in $allowedCodes) {
+                $chosenDelegation = $resolvedDel
+                break
+            }
+
+            Write-WizardLine "   [!] Delegación no válida ('$delInput'). Elige 1-5 o escribe PMI, IBZ, MAD, BCN o MAH." "Yellow"
+        }
+
+        $delLabel = ($delegationOptions | Where-Object { $_.Code -eq $chosenDelegation } | Select-Object -First 1).Label
+
+        Write-WizardLine ""
+        Write-WizardLine "--------------------------------------------------------------" "DarkGray"
+        Write-WizardLine "  RESUMEN DE CONFIGURACIÓN" "White"
+        Write-WizardLine "--------------------------------------------------------------" "DarkGray"
+        Write-WizardLine ("  Device ID    : {0}" -f $DeviceId)
+        Write-WizardLine ("  Cliente      : {0}" -f $chosenClientId)
+        Write-WizardLine ("  Dispositivo  : {0}" -f $chosenClientName)
+        Write-WizardLine ("  Delegación   : {0} ({1})" -f $chosenDelegation, $delLabel)
+        Write-WizardLine "--------------------------------------------------------------" "DarkGray"
+
+        while ($true) {
+            $confirm = Read-WizardPrompt "¿Confirmar y guardar esta configuración? (S/N) [S]: "
+            if ($null -eq $confirm) {
+                throw "Entrada cancelada por el usuario."
+            }
+            $ans = $confirm.Trim().ToUpperInvariant()
+            if ([string]::IsNullOrWhiteSpace($ans) -or $ans -eq "S" -or $ans -eq "SI" -or $ans -eq "SÍ" -or $ans -eq "Y" -or $ans -eq "YES") {
+                return [ordered]@{
+                    client_id   = $chosenClientId
+                    client_name = $chosenClientName
+                    delegation  = $chosenDelegation
+                }
+            }
+            if ($ans -eq "N" -or $ans -eq "NO") {
+                $defaultClientId = $chosenClientId
+                $defaultClientName = $chosenClientName
+                $defaultDelegation = $chosenDelegation
+                Write-WizardLine ""
+                Write-WizardLine "Volviendo a solicitar los datos..." "Yellow"
+                break
+            }
+            Write-WizardLine "   [!] Responde S (Sí) o N (No)." "Yellow"
+        }
+    }
+}
+
 function Show-AgentMessage ([string]$title, [string]$text, [bool]$isError = $false) {
     if ($Silent -or $Run) { return }
     try {
@@ -345,6 +609,7 @@ if ($Uninstall) {
 # ------------------------------------------------------------------------------
 # 0. Elevación UAC / Comprobación previa de Auto-instalación (antes de escribir en OutputDir)
 # ------------------------------------------------------------------------------
+$isNonInteractive = Test-IsNonInteractiveProcess
 $needsAutoInstall = $Install.IsPresent
 if (-not $needsAutoInstall -and $IsCompiledExe -and -not $Run) {
     $installedExe = Join-Path -Path $OutputDir -ChildPath "MadisaTelemetryAgent.exe"
@@ -354,8 +619,9 @@ if (-not $needsAutoInstall -and $IsCompiledExe -and -not $Run) {
     }
 }
 
-if ($needsAutoInstall -and -not (Test-IsAdministrator)) {
-    if ($IsCompiledExe -and -not $Silent -and $CurrentProcessPath) {
+$needsElevation = ($needsAutoInstall -or ($IsCompiledExe -and -not $isNonInteractive))
+if ($needsElevation -and -not (Test-IsAdministrator)) {
+    if ($IsCompiledExe -and -not $isNonInteractive -and $CurrentProcessPath) {
         try {
             $relaunchArgs = @("-Install", "-OutputDir", "`"$OutputDir`"")
             if ($ProjectId)  { $relaunchArgs += @("-ProjectId", "`"$ProjectId`"") }
@@ -369,10 +635,10 @@ if ($needsAutoInstall -and -not (Test-IsAdministrator)) {
             Start-Process -FilePath $CurrentProcessPath -ArgumentList ($relaunchArgs -join " ") -Verb RunAs
             exit 0
         } catch {
-            Show-AgentMessage "Madisa Telemetry Agent" "Se requieren permisos de Administrador para instalar el agente en $OutputDir y registrar la tarea programada." $true
+            Show-AgentMessage "Madisa Telemetry Agent" "Se requieren permisos de Administrador para instalar o configurar el agente en $OutputDir." $true
             exit 1
         }
-    } else {
+    } elseif ($needsAutoInstall) {
         Write-AgentLog "INSTALL_ERROR: Se requieren privilegios de Administrador para registrar la tarea programada."
         exit 1
     }
@@ -460,6 +726,34 @@ if ($RegenerateDeviceId -or [string]::IsNullOrWhiteSpace($cfgDeviceId)) {
     Write-AgentLog "CONFIG: Asignado device_id persistente '$cfgDeviceId'."
 }
 
+# ------------------------------------------------------------------------------
+# 0.6 Asistente Interactivo (solo ejecución interactiva, nunca en schtasks/-Silent/-Run)
+# ------------------------------------------------------------------------------
+$hasAllIdentityParams = (-not [string]::IsNullOrWhiteSpace($ClientId)) -and (-not [string]::IsNullOrWhiteSpace($ClientName)) -and (-not [string]::IsNullOrWhiteSpace($Delegation))
+$hasIncompleteConfig  = ([string]::IsNullOrWhiteSpace($cfgClientId) -or $cfgClientId.Trim() -eq "#" -or [string]::IsNullOrWhiteSpace($cfgClientName) -or $cfgClientName.Trim() -eq "#")
+$shouldRunWizard      = (-not $isNonInteractive) -and (-not $hasAllIdentityParams) -and ($IsCompiledExe -or $Install.IsPresent -or $hasIncompleteConfig)
+
+if ($shouldRunWizard) {
+    if (Initialize-AgentConsole) {
+        try {
+            $wizardResult = Invoke-InteractiveConfigWizard `
+                -CurrentClientId $cfgClientId `
+                -CurrentClientName $cfgClientName `
+                -CurrentDelegation $cfgDelegation `
+                -DeviceId $cfgDeviceId
+            $cfgClientId   = $wizardResult.client_id
+            $cfgClientName = $wizardResult.client_name
+            $cfgDelegation = $wizardResult.delegation
+            $configDirty   = $true
+            $script:InteractiveWizardUsed = $true
+        } catch {
+            Write-AgentLog "WIZARD_CANCELADO: $($_.Exception.Message)"
+            Close-AgentConsole
+            exit 1
+        }
+    }
+}
+
 if ($configDirty) {
     $configObject = [ordered]@{
         device_id   = $cfgDeviceId
@@ -478,6 +772,10 @@ if ($configDirty) {
     }
     $configObject | ConvertTo-Json -Depth 3 | Set-Content -LiteralPath $configFile -Encoding UTF8 -ErrorAction Stop
     Write-AgentLog "CONFIG: config.json guardado/actualizado en '$configFile'."
+    if ($script:InteractiveWizardUsed) {
+        Write-WizardLine ""
+        Write-WizardLine "[OK] Configuración guardada en $configFile" "Green"
+    }
 }
 
 if ($needsAutoInstall) {
@@ -494,6 +792,9 @@ if ($needsAutoInstall) {
             Copy-Item -LiteralPath $PSCommandPath -Destination $targetPs1 -Force -ErrorAction Stop
         }
         Register-MadisaScheduledTask -commandPath "powershell.exe" -arguments "-NoProfile -ExecutionPolicy Bypass -NonInteractive -WindowStyle Hidden -File `"$targetPs1`" -Run -Silent"
+    }
+    if ($script:InteractiveWizardUsed) {
+        Write-WizardLine "[OK] Tarea programada '$TaskName' configurada cada 5 minutos (modo silencioso)." "Green"
     }
 }
 
@@ -965,7 +1266,14 @@ try {
         Write-AgentLog "OK: Snapshot enviado vía Firestore REST (Doc: $docId, Delegación: $cfgDelegation)"
     }
 
-    if ($needsAutoInstall) {
+    if ($script:InteractiveWizardUsed) {
+        Write-WizardLine "[OK] Primer snapshot enviado correctamente (Doc: $docId, Delegación: $cfgDelegation)." "Green"
+        if (-not [Console]::IsInputRedirected) {
+            Write-WizardLine ""
+            [void](Read-WizardPrompt "Pulsa ENTER para cerrar esta ventana...")
+        }
+        Close-AgentConsole
+    } elseif ($needsAutoInstall) {
         Show-AgentMessage "Madisa Telemetry Agent v$CurrentVersion" "Agente instalado en $OutputDir.`nDevice ID: $docId`nDelegación: $cfgDelegation`nTarea programada cada 5 minutos activa." $false
     }
 } catch {
@@ -982,7 +1290,15 @@ try {
         }
     }
     Write-AgentLog "ERROR: $errDetail (Linea $($_.InvocationInfo.ScriptLineNumber))"
-    if ($needsAutoInstall) {
+    if ($script:InteractiveWizardUsed) {
+        Write-WizardLine "[ERROR] Configuración guardada, pero falló el envío inicial: $errDetail" "Red"
+        Write-WizardLine "Revisa el log en: $logFile" "Yellow"
+        if (-not [Console]::IsInputRedirected) {
+            Write-WizardLine ""
+            [void](Read-WizardPrompt "Pulsa ENTER para cerrar esta ventana...")
+        }
+        Close-AgentConsole
+    } elseif ($needsAutoInstall) {
         Show-AgentMessage "Madisa Telemetry Agent" "Instalado en $OutputDir, pero ocurrió un error enviando la telemetría inicial. Revisa $logFile." $true
     }
 }

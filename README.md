@@ -84,10 +84,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\build-exe.ps1 -InstallPs2E
 
 ### Instalación y uso en equipos TPV / Servidores
 Al ejecutar `MadisaTelemetryAgent.exe` (como Administrador o aceptando la elevación UAC):
-1. Crea automáticamente `C:\Madisa\Telemetry` y copia el ejecutable a `C:\Madisa\Telemetry\MadisaTelemetryAgent.exe`.
-2. Genera `C:\Madisa\Telemetry\config.json` con `device_id` persistente si no existe (o actualiza `config.json` existente preservando configuración).
-3. Registra la tarea programada `MadisaTelemetryAgent` en Windows (`schtasks`, cada 5 minutos como `NT AUTHORITY\SYSTEM`, en segundo plano).
-4. Ejecuta inmediatamente el primer ciclo de telemetría de forma silenciosa.
+1. Abre un **asistente guiado** en consola que solicita y valida `client_id`, `client_name` (sugiere el `COMPUTERNAME` actual) y `delegation` (`PMI`, `IBZ`, `MAD`, `BCN`, `MAH` por número o código) con resumen de confirmación antes de guardar.
+2. Crea automáticamente `C:\Madisa\Telemetry` y copia el ejecutable a `C:\Madisa\Telemetry\MadisaTelemetryAgent.exe`.
+3. Guarda `C:\Madisa\Telemetry\config.json` preservando el `device_id` persistente del equipo (si ya existe, lo conserva junto a `project_id` y `zone`).
+4. Registra la tarea programada `MadisaTelemetryAgent` en Windows (`schtasks`, cada 5 minutos como `NT AUTHORITY\SYSTEM`, usando `-Run -Silent` sin pedir entrada por teclado).
+5. Ejecuta inmediatamente el primer ciclo de telemetría.
 
 También admite parámetros para despliegue desatendido:
 ```cmd
