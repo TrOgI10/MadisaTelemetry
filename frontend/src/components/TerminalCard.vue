@@ -1,6 +1,7 @@
 ﻿<script setup lang="ts">
 import { computed } from 'vue';
 import type { TerminalTelemetry } from '../types/telemetry';
+import { getDelegationLabel, normalizeDelegation } from '../utils/delegations';
 
 const props = defineProps<{
   terminal: TerminalTelemetry;
@@ -9,6 +10,9 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'select', terminal: TerminalTelemetry): void;
 }>();
+
+const normalizedDelegation = computed(() => normalizeDelegation(props.terminal.delegation));
+const delegationTitle = computed(() => getDelegationLabel(props.terminal.delegation));
 
 const statusCardClasses = computed(() => {
   if (props.terminal.isOffline) {
@@ -46,7 +50,6 @@ const statusLabel = computed(() => {
 const lastShutdownBadge = computed(() => {
   const info = props.terminal.system?.last_shutdown;
   if (!info || !info.label || info.category === 'unknown') return null;
-  // En la tarjeta compacta se muestra cuando está Offline o si el último evento fue corte de luz
   if (!props.terminal.isOffline && info.category !== 'power_loss') return null;
   return info;
 });
@@ -66,8 +69,11 @@ const lastShutdownBadge = computed(() => {
         <span class="text-xs font-mono font-bold px-2 py-0.5 rounded bg-white/80 dark:bg-slate-800 text-[#1976d2] dark:text-blue-400 border border-slate-200/80 dark:border-slate-700 shrink-0">
           {{ terminal.terminal_id }}
         </span>
-        <span class="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-          {{ terminal.client_name }} · {{ terminal.delegation }}
+        <span
+          class="text-[11px] text-slate-500 dark:text-slate-400 truncate"
+          :title="`${terminal.client_name} · ${delegationTitle}`"
+        >
+          {{ terminal.client_name }} · {{ normalizedDelegation }}
         </span>
         <span
           v-if="terminal.hasClockSkew"

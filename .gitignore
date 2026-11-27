@@ -1,4 +1,14 @@
 .env
+.env.*
+!.env.example
+
+# Agent build / runtime artifacts
+agent/dist/
+agent/*.exe
+agent/*.tmp
+agent/*.log
+agent/snapshot.json
+agent/build/
 
 # FRONT END
 # Logs
@@ -14,6 +24,7 @@ node_modules
 .DS_Store
 dist
 dist-ssr
+.test-dist
 coverage
 *.local
 .firebase/

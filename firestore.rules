@@ -1,0 +1,138 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Denegar todo por defecto
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function userDocExists() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userDoc() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isNotDisabled() {
+      return !userDocExists() || userDoc().disabled != true;
+    }
+
+    function isInitialAdminUid() {
+      return request.auth.uid in [
+        'MD9Mc4xyLbQOEHPJCggRj78DhRr1',
+        'scw1Iyvcd2OhcOVn39B7UFCBPLK2',
+        'ggTYIsVk1xPDytgX71BeQC8cKPv2'
+      ];
+    }
+
+    function isAdmin() {
+      return isAuthenticated() && isNotDisabled() && (
+        request.auth.token.role == 'ADMIN' ||
+        (
+          userDocExists() &&
+          userDoc().role == 'ADMIN'
+        )
+      );
+    }
+
+    function isValidRole(role) {
+      return role in ['ADMIN', 'USER'];
+    }
+
+    function isValidSelfBootstrap(userId) {
+      let data = request.resource.data;
+      return request.auth.uid == userId
+        && !exists(/databases/$(database)/documents/users/$(userId))
+        && data.keys().hasOnly([
+          'email',
+          'display_name',
+          'role',
+          'disabled',
+          'created_at',
+          'updated_at',
+          'updated_by'
+        ])
+        && data.role is string
+        && (!('disabled' in data) || data.disabled == false)
+        && (data.role == 'USER' || (isInitialAdminUid() && data.role == 'ADMIN'));
+    }
+
+    // Colección de roles de usuario (users/{uid})
+    // - Cada usuario puede leer su propio documento de rol y auto-registrar su ficha inicial (USER, o ADMIN si está en la lista inicial).
+    // - Solo ADMIN puede listar, modificar roles/estados o eliminar usuarios (evita auto-escalada).
+    match /users/{userId} {
+      allow get: if isAuthenticated() && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+      allow create: if (
+        isAdmin() &&
+        request.resource.data.role is string &&
+        isValidRole(request.resource.data.role)
+      ) || isValidSelfBootstrap(userId);
+      allow update: if isAdmin()
+        && request.resource.data.role is string
+        && isValidRole(request.resource.data.role);
+      allow delete: if isAdmin();
+    }
+
+    function isValidAgentTelemetryPayload(terminalId) {
+      let data = request.resource.data;
+      return terminalId.size() > 0
+        && terminalId.size() <= 128
+        && data.keys().hasAll([
+          'client_id',
+          'client_name',
+          'delegation',
+          'terminal_id',
+          'timestamp',
+          'system'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'device_id',
+          'machine_guid',
+          'legacy_doc_id',
+          'agent_version',
+          'client_id',
+          'client_name',
+          'delegation',
+          'zone',
+          'terminal_id',
+          'timestamp',
+          'last_seen',
+          'server_timestamp',
+          'received_at',
+          'last_changes',
+          'system',
+          'database'
+        ])
+        && data.client_id is string && data.client_id.size() <= 80
+        && data.client_name is string && data.client_name.size() <= 120
+        && data.delegation is string && data.delegation.size() > 0 && data.delegation.size() <= 32
+        && data.terminal_id is string && data.terminal_id.size() > 0 && data.terminal_id.size() <= 80
+        && data.timestamp is string && data.timestamp.size() > 0 && data.timestamp.size() <= 64
+        && data.system is map
+        && (!('device_id' in data) || (data.device_id is string && data.device_id.size() <= 128))
+        && (!('zone' in data) || data.zone is int || data.zone is number || data.zone is string)
+        && (!('last_changes' in data) || (data.last_changes is list && data.last_changes.size() <= 10))
+        && (!('database' in data) || data.database is map);
+    }
+
+    // Colección de terminales (terminals/{deviceId})
+    // - Lectura: cualquier técnico autenticado (ADMIN o USER).
+    // - Escritura: ADMIN desde el panel o agente Windows con esquema validado (compatible con plan Spark REST).
+    //   Si en el futuro se migra al plan Blaze + Cloud Function, puede restringirse create/update solo a isAdmin().
+    // - Borrado: estrictamente solo ADMIN.
+    match /terminals/{terminalId} {
+      allow read: if isAuthenticated() && isNotDisabled();
+      allow create, update: if isAdmin() || isValidAgentTelemetryPayload(terminalId);
+      allow delete: if isAdmin();
+    }
+  }
+}

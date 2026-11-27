@@ -10,55 +10,58 @@ if %errorLevel% neq 0 (
     exit /b 1
 )
 
-:: 2. Variables de rutas dinamicas
 set "SCRIPT_DIR=%~dp0"
-:: Quitar la barra invertida final si existe
 if "%SCRIPT_DIR:~-1%"=="\" set "SCRIPT_DIR=%SCRIPT_DIR:~0,-1%"
-
-set "XML_FILE=%SCRIPT_DIR%\MadisaTelemetryAgent.xml"
+set "TARGET_DIR=C:\Madisa\Telemetry"
+set "EXE_FILE=%SCRIPT_DIR%\dist\MadisaTelemetryAgent.exe"
+if not exist "%EXE_FILE%" set "EXE_FILE=%SCRIPT_DIR%\MadisaTelemetryAgent.exe"
 set "PS_SCRIPT=%SCRIPT_DIR%\agent-snapshot.ps1"
-set "TASK_NAME=MadisaTelemetryAgent"
 
 echo ======================================================
-echo    INSTALADOR MADISA TELEMETRY AGENT
+echo    INSTALADOR MADISA TELEMETRY AGENT v2.0.0
 echo ======================================================
-echo Directorio: %SCRIPT_DIR%
 
-:: 3. Verificar que los archivos existen
-if not exist "%XML_FILE%" (
-    echo [ERROR] No se encuentra %XML_FILE%
-    pause
-    exit /b 1
+if exist "%EXE_FILE%" (
+    echo [*] Instalando desde ejecutable autónomo: %EXE_FILE%
+    if not exist "%TARGET_DIR%" mkdir "%TARGET_DIR%"
+    if exist "%SCRIPT_DIR%\config.json" if not exist "%TARGET_DIR%\config.json" (
+        copy /Y "%SCRIPT_DIR%\config.json" "%TARGET_DIR%\config.json" >nul
+    )
+    "%EXE_FILE%" -Install -Silent -OutputDir "%TARGET_DIR%"
+    if %errorLevel% neq 0 (
+        echo [ERROR] Fallo durante la instalación del ejecutable.
+        pause
+        exit /b 1
+    )
+    echo [OK] Agente v2 instalado en %TARGET_DIR%.
+    timeout /t 4 >nul
+    exit /b 0
 )
 
 if not exist "%PS_SCRIPT%" (
-    echo [ERROR] No se encuentra %PS_SCRIPT%
+    echo [ERROR] No se encuentra ni MadisaTelemetryAgent.exe ni agent-snapshot.ps1
     pause
     exit /b 1
 )
 
-:: 4. Eliminar tarea previa si ya existiera
-echo [*] Limpiando tareas anteriores...
-schtasks /delete /tn "%TASK_NAME%" /f >nul 2>&1
+echo [*] Instalando en modo script PowerShell en %TARGET_DIR%...
+if not exist "%TARGET_DIR%" mkdir "%TARGET_DIR%"
+copy /Y "%PS_SCRIPT%" "%TARGET_DIR%\agent-snapshot.ps1" >nul
+if exist "%SCRIPT_DIR%\config.json" if not exist "%TARGET_DIR%\config.json" (
+    copy /Y "%SCRIPT_DIR%\config.json" "%TARGET_DIR%\config.json" >nul
+)
 
-:: 5. Crear la tarea programada desde el XML
-echo [*] Registrando tarea programada con privilegios SYSTEM...
-schtasks /create /tn "%TASK_NAME%" /xml "%XML_FILE%" /ru "NT AUTHORITY\SYSTEM" /f
-
+powershell.exe -NoProfile -ExecutionPolicy Bypass -NonInteractive -File "%TARGET_DIR%\agent-snapshot.ps1" -Install -Silent -OutputDir "%TARGET_DIR%"
 if %errorLevel% neq 0 (
-    echo [ERROR] Fallo al crear la tarea programada.
+    echo [ERROR] Fallo instalando el agente PowerShell.
     pause
     exit /b 1
 )
-
-:: 6. Disparar primera ejecucion inmediata
-echo [*] Iniciando ciclo de telemetria inicial...
-schtasks /run /tn "%TASK_NAME%"
 
 echo.
 echo ======================================================
-echo [OK] Agente instalado y configurado correctamente.
+echo [OK] Agente v2 instalado y configurado correctamente.
 echo La telemetria se enviara cada 5 minutos de forma continua.
 echo ======================================================
-timeout /t 5 >nul
+timeout /t 4 >nul
 exit /b 0
