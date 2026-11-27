@@ -317,6 +317,7 @@ function Test-ScheduledTaskExists {
 }
 
 $script:AllocatedConsole = $false
+$script:HasLiveConsole = $false
 $script:InteractiveWizardUsed = $false
 
 function Test-IsNonInteractiveProcess {
@@ -334,12 +335,14 @@ function Test-IsNonInteractiveProcess {
 
 function Initialize-AgentConsole {
     try {
-        if (-not [Console]::IsInputRedirected) {
-            $win32Type = 'Madisa.AgentNativeConsole' -as [type]
-            if (-not $win32Type) {
-                Add-Type -TypeDefinition @"
+        $win32Type = 'Madisa.AgentNativeConsole' -as [type]
+        if (-not $win32Type) {
+            Add-Type -TypeDefinition @"
 using System;
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
+using Microsoft.Win32.SafeHandles;
 namespace Madisa {
     public static class AgentNativeConsole {
         [DllImport("kernel32.dll", SetLastError = true)]
@@ -348,38 +351,81 @@ namespace Madisa {
         public static extern bool FreeConsole();
         [DllImport("kernel32.dll")]
         public static extern IntPtr GetConsoleWindow();
+        [DllImport("kernel32.dll")]
+        public static extern IntPtr GetStdHandle(int nStdHandle);
+        [DllImport("kernel32.dll")]
+        public static extern int GetFileType(IntPtr hFile);
+        [DllImport("kernel32.dll", SetLastError = true)]
+        public static extern bool SetStdHandle(int nStdHandle, IntPtr hHandle);
+        [DllImport("kernel32.dll", CharSet = CharSet.Auto, SetLastError = true)]
+        public static extern SafeFileHandle CreateFile(
+            string lpFileName,
+            uint dwDesiredAccess,
+            uint dwShareMode,
+            IntPtr lpSecurityAttributes,
+            uint dwCreationDisposition,
+            uint dwFlagsAndAttributes,
+            IntPtr hTemplateFile
+        );
+
+        private static StreamWriter _consoleWriter;
+        private static StreamReader _consoleReader;
+
+        public static bool EnsureConsoleAllocated() {
+            if (!AllocConsole()) return false;
+            var utf8NoBom = new UTF8Encoding(false);
+            SafeFileHandle hOut = CreateFile("CONOUT$", 0xC0000000u, 3u, IntPtr.Zero, 3u, 0u, IntPtr.Zero);
+            SafeFileHandle hIn  = CreateFile("CONIN$",  0xC0000000u, 3u, IntPtr.Zero, 3u, 0u, IntPtr.Zero);
+            if (!hOut.IsInvalid) {
+                SetStdHandle(-11, hOut.DangerousGetHandle());
+                SetStdHandle(-12, hOut.DangerousGetHandle());
+                _consoleWriter = new StreamWriter(new FileStream(hOut, FileAccess.Write), utf8NoBom) { AutoFlush = true };
+                Console.SetOut(_consoleWriter);
+                Console.SetError(_consoleWriter);
+            }
+            if (!hIn.IsInvalid) {
+                SetStdHandle(-10, hIn.DangerousGetHandle());
+                _consoleReader = new StreamReader(new FileStream(hIn, FileAccess.Read), utf8NoBom);
+                Console.SetIn(_consoleReader);
+            }
+            try {
+                Console.InputEncoding  = utf8NoBom;
+                Console.OutputEncoding = utf8NoBom;
+            } catch {}
+            return true;
+        }
     }
 }
 "@ -ErrorAction Stop
-            }
-
-            if ([Madisa.AgentNativeConsole]::GetConsoleWindow() -eq [IntPtr]::Zero) {
-                if ([Madisa.AgentNativeConsole]::AllocConsole()) {
-                    $script:AllocatedConsole = $true
-                    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
-                    [Console]::InputEncoding  = $utf8NoBom
-                    [Console]::OutputEncoding = $utf8NoBom
-                    $inStream  = [Console]::OpenStandardInput()
-                    $outStream = [Console]::OpenStandardOutput()
-                    [Console]::SetIn((New-Object System.IO.StreamReader($inStream, $utf8NoBom)))
-                    $writer = New-Object System.IO.StreamWriter($outStream, $utf8NoBom)
-                    $writer.AutoFlush = $true
-                    [Console]::SetOut($writer)
-                    [Console]::SetError($writer)
-                }
-            } else {
-                try {
-                    [Console]::InputEncoding  = [System.Text.Encoding]::UTF8
-                    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-                } catch {}
-            }
         }
 
-        try {
-            [Console]::Title = "Madisa Telemetry Agent v$CurrentVersion - Configuración"
-        } catch {}
-        return $true
+        $hIn = [Madisa.AgentNativeConsole]::GetStdHandle(-10)
+        $typeIn = if ($hIn -ne [IntPtr]::Zero -and $hIn -ne [IntPtr](-1)) { [Madisa.AgentNativeConsole]::GetFileType($hIn) } else { 0 }
+        $isPipedInput = ($typeIn -eq 3) # FILE_TYPE_PIPE
+        $hasConsoleWin = ([Madisa.AgentNativeConsole]::GetConsoleWindow() -ne [IntPtr]::Zero)
+
+        if (-not $hasConsoleWin -and -not $isPipedInput) {
+            if ([Madisa.AgentNativeConsole]::EnsureConsoleAllocated()) {
+                $script:AllocatedConsole = $true
+                $hasConsoleWin = ([Madisa.AgentNativeConsole]::GetConsoleWindow() -ne [IntPtr]::Zero)
+            }
+        } elseif ($hasConsoleWin -and -not $isPipedInput) {
+            try {
+                $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+                [Console]::InputEncoding  = $utf8NoBom
+                [Console]::OutputEncoding = $utf8NoBom
+            } catch {}
+        }
+
+        $script:HasLiveConsole = ($hasConsoleWin -and -not $isPipedInput)
+        if ($script:HasLiveConsole) {
+            try {
+                [Console]::Title = "Madisa Telemetry Agent v$CurrentVersion - Configuración"
+            } catch {}
+        }
+        return ($script:HasLiveConsole -or $isPipedInput)
     } catch {
+        Write-AgentLog "CONSOLE_INIT_ERROR: $($_.Exception.Message)"
         return $false
     }
 }
@@ -391,11 +437,12 @@ function Close-AgentConsole {
         } catch {}
         $script:AllocatedConsole = $false
     }
+    $script:HasLiveConsole = $false
 }
 
 function Write-WizardLine ([string]$text = "", [string]$color = "") {
     try {
-        if ($color -and -not [Console]::IsOutputRedirected) {
+        if ($color -and $script:HasLiveConsole) {
             $prevColor = [Console]::ForegroundColor
             [Console]::ForegroundColor = [System.Enum]::Parse([System.ConsoleColor], $color)
             [Console]::WriteLine($text)
@@ -445,7 +492,7 @@ function Invoke-InteractiveConfigWizard {
     $defaultDelegation = if ($normDel -in $allowedCodes) { $normDel } else { "PMI" }
 
     while ($true) {
-        if (-not [Console]::IsOutputRedirected) {
+        if ($script:HasLiveConsole) {
             try { [Console]::Clear() } catch {}
         }
         Write-WizardLine "==============================================================" "Cyan"
@@ -1268,7 +1315,7 @@ try {
 
     if ($script:InteractiveWizardUsed) {
         Write-WizardLine "[OK] Primer snapshot enviado correctamente (Doc: $docId, Delegación: $cfgDelegation)." "Green"
-        if (-not [Console]::IsInputRedirected) {
+        if ($script:HasLiveConsole) {
             Write-WizardLine ""
             [void](Read-WizardPrompt "Pulsa ENTER para cerrar esta ventana...")
         }
@@ -1293,7 +1340,7 @@ try {
     if ($script:InteractiveWizardUsed) {
         Write-WizardLine "[ERROR] Configuración guardada, pero falló el envío inicial: $errDetail" "Red"
         Write-WizardLine "Revisa el log en: $logFile" "Yellow"
-        if (-not [Console]::IsInputRedirected) {
+        if ($script:HasLiveConsole) {
             Write-WizardLine ""
             [void](Read-WizardPrompt "Pulsa ENTER para cerrar esta ventana...")
         }
