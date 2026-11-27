@@ -1,5 +1,5 @@
-﻿# ==============================================================================
-# MADISA TELEMETRY - AGENTE TPV GENÉRICO - ORIGINAL
+# ==============================================================================
+# MADISA TELEMETRY - AGENTE TPV GENÉRICO
 # ==============================================================================
 param (
     [string]$OutputDir = "C:\Madisa\Telemetry"
@@ -155,6 +155,8 @@ $CurrentVersion  = "1.3.0"
 $TargetScript    = Join-Path -Path $OutputDir -ChildPath "agent-snapshot.ps1"
 $BaseUrl         = "https://raw.githubusercontent.com/TrOgI10/MadisaTelemetry/main/agent/agent-snapshot.ps1"
 $UpdateScriptUrl = "$BaseUrl`?nocache=$([DateTime]::UtcNow.Ticks)"
+$tempScriptPath  = Join-Path -Path $OutputDir -ChildPath "agent-snapshot.tmp"
+$wc              = $null
 
 try {
     [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -163,7 +165,6 @@ try {
     $wc.Headers.Add("Cache-Control", "no-cache")
     $wc.Headers.Add("Pragma", "no-cache")
 
-    $tempScriptPath = Join-Path -Path $OutputDir -ChildPath "agent-snapshot.tmp"
     $wc.DownloadFile($UpdateScriptUrl, $tempScriptPath)
 
     if (Test-Path $tempScriptPath) {
@@ -173,56 +174,25 @@ try {
             if ($remoteVersion -ne $CurrentVersion) {
                 Write-AgentLog "UPDATE: Nueva version detectada ($remoteVersion vs local $CurrentVersion). Aplicando..."
                 [System.IO.File]::WriteAllText($TargetScript, $tempContent, [System.Text.Encoding]::UTF8)
-                Remove-Item -Path $tempScriptPath -Force -ErrorAction SilentlyContinue
                 Write-AgentLog "OK: Script local actualizado exitosamente a la version $remoteVersion."
             } else {
                 Write-AgentLog "CHECK: Version al dia ($CurrentVersion). No requiere actualizacion."
-                Remove-Item -Path $tempScriptPath -Force -ErrorAction SilentlyContinue
             }
         } else {
             Write-AgentLog "UPDATE_ALERTA: El contenido descargado no contiene CurrentVersion (posible 404 o repo privado)."
-            Remove-Item -Path $tempScriptPath -Force -ErrorAction SilentlyContinue
         }
     }
 } catch {
     Write-AgentLog "UPDATE_ERROR: $($_.Exception.Message)"
-}
-
-# ------------------------------------------------------------------------------
-# 2. Rutina de Auto-Actualización Segura (Descarga a archivo, sin irm | iex)
-# ------------------------------------------------------------------------------
-$CurrentVersion  = "1.3.0"
-$UpdateScriptUrl = "https://raw.githubusercontent.com/TrOgI10/MadisaTelemetry/refs/heads/main/agent/agent-snapshot.ps1"
-
-try {
-    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    $wc = New-Object System.Net.WebClient
-    $wc.Headers.Add("User-Agent", "MadisaTelemetryAgent")
-
-    $tempScriptPath = Join-Path -Path $OutputDir -ChildPath "agent-snapshot.tmp"
-    $wc.DownloadFile($UpdateScriptUrl, $tempScriptPath)
-
+} finally {
+    if ($wc) { $wc.Dispose() }
     if (Test-Path $tempScriptPath) {
-        $remoteVersionLine = Get-Content -Path $tempScriptPath | Select-String -Pattern '\$CurrentVersion\s*=\s*"([^"]+)"'
-        if ($remoteVersionLine) {
-            $remoteVersion = $remoteVersionLine.Matches.Groups[1].Value
-            if ($remoteVersion -and $remoteVersion -ne $CurrentVersion) {
-                Write-AgentLog "UPDATE: Detectada version $remoteVersion (actual: $CurrentVersion). Reemplazando script..."
-                $thisScript = $MyInvocation.MyCommand.Path
-                if (-not $thisScript) { $thisScript = Join-Path -Path $OutputDir -ChildPath "agent-snapshot.ps1" }
-                Copy-Item -Path $tempScriptPath -Destination $thisScript -Force
-                Remove-Item -Path $tempScriptPath -Force -ErrorAction SilentlyContinue
-                Write-AgentLog "OK: Script actualizado a version $remoteVersion."
-            } else {
-                Remove-Item -Path $tempScriptPath -Force -ErrorAction SilentlyContinue
-            }
-        }
+        Remove-Item -Path $tempScriptPath -Force -ErrorAction SilentlyContinue
     }
-} catch {
 }
 
 # ------------------------------------------------------------------------------
-# 3. Recolección de Métricas de Telemetría
+# 2. Recolección de Métricas de Telemetría
 # ------------------------------------------------------------------------------
 try {
     $computerName = if ($env:COMPUTERNAME) { $env:COMPUTERNAME } else { "UNKNOWN-PC" }
@@ -232,29 +202,35 @@ try {
     $cpuLoad = (Get-CimInstance -ClassName Win32_Processor -OperationTimeoutSec 10 | Measure-Object -Property LoadPercentage -Average).Average
     if ($null -eq $cpuLoad) { $cpuLoad = 0 }
 
-    $totalRamGb = [math]::Round($os.TotalVisibleMemorySize / 1MB, 2)
-    $freeRamGb  = [math]::Round($os.FreePhysicalMemory / 1MB, 2)
-    $usedRamGb  = [math]::Round($totalRamGb - $freeRamGb, 2)
-    $ramPercent = [math]::Round(($usedRamGb / $totalRamGb) * 100, 2)
+    $totalRamGb = if ($os -and $os.TotalVisibleMemorySize) { [math]::Round($os.TotalVisibleMemorySize / 1MB, 2) } else { 0 }
+    $freeRamGb  = if ($os -and $null -ne $os.FreePhysicalMemory) { [math]::Round($os.FreePhysicalMemory / 1MB, 2) } else { 0 }
+    $usedRamGb  = [math]::Round([math]::Max(0, $totalRamGb - $freeRamGb), 2)
+    $ramPercent = if ($totalRamGb -gt 0) { [math]::Round(($usedRamGb / $totalRamGb) * 100, 2) } else { 0 }
 
     $driveC          = Get-CimInstance -ClassName Win32_LogicalDisk -Filter "DeviceID='C:'" -OperationTimeoutSec 10
-    $diskTotalGb     = [math]::Round($driveC.Size / 1GB, 2)
-    $diskFreeGb      = [math]::Round($driveC.FreeSpace / 1GB, 2)
-    $diskUsedGb      = [math]::Round(($driveC.Size - $driveC.FreeSpace) / 1GB, 2)
-    $diskPercentFree = [math]::Round(($driveC.FreeSpace / $driveC.Size) * 100, 2)
+    $diskTotalGb     = if ($driveC -and $driveC.Size -gt 0) { [math]::Round($driveC.Size / 1GB, 2) } else { 0 }
+    $diskFreeGb      = if ($driveC -and $null -ne $driveC.FreeSpace) { [math]::Round($driveC.FreeSpace / 1GB, 2) } else { 0 }
+    $diskUsedGb      = if ($driveC -and $driveC.Size -gt 0) { [math]::Round(($driveC.Size - $driveC.FreeSpace) / 1GB, 2) } else { 0 }
+    $diskPercentFree = if ($driveC -and $driveC.Size -gt 0) { [math]::Round(($driveC.FreeSpace / $driveC.Size) * 100, 2) } else { 0 }
 
-    $uptime      = (Get-Date) - $os.LastBootUpTime
-    $uptimeHours = [math]::Round($uptime.TotalHours, 1)
+    if ($os -and $os.LastBootUpTime) {
+        $uptime      = (Get-Date) - $os.LastBootUpTime
+        $uptimeHours = [math]::Round($uptime.TotalHours, 1)
 
-    if ($uptime.Days -gt 0) {
-        $uptimeHuman = "{0} d {1} h" -f $uptime.Days, $uptime.Hours
-    } elseif ($uptime.Hours -gt 0) {
-        $uptimeHuman = "{0} h {1} min" -f $uptime.Hours, $uptime.Minutes
+        if ($uptime.Days -gt 0) {
+            $uptimeHuman = "{0} d {1} h" -f $uptime.Days, $uptime.Hours
+        } elseif ($uptime.Hours -gt 0) {
+            $uptimeHuman = "{0} h {1} min" -f $uptime.Hours, $uptime.Minutes
+        } else {
+            $uptimeHuman = "{0} min" -f $uptime.Minutes
+        }
+
+        $uptimeFormatted = "{0}:{1:D2}:{2:D2}:{3:D2}" -f [int]$uptime.Days, $uptime.Hours, $uptime.Minutes, $uptime.Seconds
     } else {
-        $uptimeHuman = "{0} min" -f $uptime.Minutes
+        $uptimeHours     = 0
+        $uptimeHuman     = "Desconocido"
+        $uptimeFormatted = "0:00:00:00"
     }
-
-    $uptimeFormatted = "{0}:{1:D2}:{2:D2}:{3:D2}" -f [int]$uptime.Days, $uptime.Hours, $uptime.Minutes, $uptime.Seconds
 
     $sqlService = Get-Service -Name "MSSQLSERVER" -ErrorAction SilentlyContinue
     $sqlStatus  = if ($sqlService) { $sqlService.Status.ToString() } else { "NotInstalled" }
@@ -262,7 +238,7 @@ try {
 
     $lastShutdown = Get-LastShutdownInfo
 
-    # 5. IP Privada Local Real e IP Pública
+    # Red: IP Privada Local Real e IP Pública
     $localIp = (Get-NetRoute -DestinationPrefix "0.0.0.0/0" -ErrorAction SilentlyContinue |
         Sort-Object -Property RouteMetric |
         Select-Object -First 1 |
@@ -283,8 +259,6 @@ try {
     if ([string]::IsNullOrWhiteSpace($localIp)) { $localIp = "No disponible" }
 
     $publicIp = "No disponible"
-    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12 -bor [Net.SecurityProtocolType]::Tls11 -bor [Net.SecurityProtocolType]::Tls
-
     $ipEndpoints = @(
         "https://api.ipify.org",
         "https://icanhazip.com",
@@ -292,21 +266,25 @@ try {
     )
 
     foreach ($endpoint in $ipEndpoints) {
+        $wcIp = $null
         try {
             $wcIp = New-Object System.Net.WebClient
             $wcIp.Headers.Add("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
             $wcIp.Headers.Add("Cache-Control", "no-cache")
-            
+
             $res = ($wcIp.DownloadString($endpoint)).Trim()
             if ($res -match '^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$') {
                 $publicIp = $res
                 break
             }
         } catch {
+        } finally {
+            if ($wcIp) { $wcIp.Dispose() }
         }
     }
 
     # Procesos Principales (Top 3 por RAM y Top 3 por CPU)
+    $ci = [System.Globalization.CultureInfo]::InvariantCulture
     $allProcesses = Get-Process -ErrorAction SilentlyContinue
 
     $rawTopRam = $allProcesses | Where-Object { $_.WorkingSet64 -gt 0 } | Sort-Object -Property WorkingSet64 -Descending | Select-Object -First 3
@@ -322,7 +300,7 @@ try {
             ram_mb = $ramMb
         }
 
-        $topRamJsonItems += '{"mapValue":{"fields":{"name":{"stringValue":"' + (Escape-JsonString $pName) + '"},"ram_mb":{"doubleValue":' + $ramMb.ToString([System.Globalization.CultureInfo]::InvariantCulture) + '}}}}'
+        $topRamJsonItems += '{"mapValue":{"fields":{"name":{"stringValue":"' + (ConvertTo-EscapedJsonString $pName) + '"},"ram_mb":{"doubleValue":' + $ramMb.ToString($ci) + '}}}}'
     }
 
     $rawTopCpu = $allProcesses | Where-Object { $null -ne $_.CPU -and $_.CPU -gt 0 } | Sort-Object -Property CPU -Descending | Select-Object -First 3
@@ -338,7 +316,7 @@ try {
             cpu_seconds = $cpuSec
         }
 
-        $topCpuJsonItems += '{"mapValue":{"fields":{"name":{"stringValue":"' + (Escape-JsonString $pName) + '"},"cpu_seconds":{"doubleValue":' + $cpuSec.ToString([System.Globalization.CultureInfo]::InvariantCulture) + '}}}}'
+        $topCpuJsonItems += '{"mapValue":{"fields":{"name":{"stringValue":"' + (ConvertTo-EscapedJsonString $pName) + '"},"cpu_seconds":{"doubleValue":' + $cpuSec.ToString($ci) + '}}}}'
     }
 
     $localData = [ordered]@{
@@ -371,15 +349,12 @@ try {
         }
     }
 
-    Write-AgentLog "PRUEBA: Ejecutando version actualizada 5 con exito."
-    
     $jsonPath = Join-Path -Path $OutputDir -ChildPath "snapshot.json"
     $localData | ConvertTo-Json -Depth 6 | Set-Content -Path $jsonPath -Encoding UTF8
 
     # --------------------------------------------------------------------------
-    # 4. Enviar Telemetría a Firestore REST API
+    # 3. Enviar Telemetría a Firestore REST API
     # --------------------------------------------------------------------------
-    $ci = [System.Globalization.CultureInfo]::InvariantCulture
     $topRamArrayJson = if ($topRamJsonItems.Count -gt 0) { ($topRamJsonItems -join ",") } else { "" }
     $topCpuArrayJson = if ($topCpuJsonItems.Count -gt 0) { ($topCpuJsonItems -join ",") } else { "" }
 
@@ -390,7 +365,7 @@ try {
     }
 
     $occurredAtField = if ($lastShutdown.occurred_at) {
-        '"occurred_at": { "stringValue": "' + (Escape-JsonString $lastShutdown.occurred_at) + '" }'
+        '"occurred_at": { "stringValue": "' + (ConvertTo-EscapedJsonString $lastShutdown.occurred_at) + '" }'
     } else {
         '"occurred_at": { "nullValue": null }'
     }
@@ -400,9 +375,9 @@ try {
   "mapValue": {
     "fields": {
       $eventIdField
-      "category": { "stringValue": "$(Escape-JsonString $lastShutdown.category)" },
-      "label": { "stringValue": "$(Escape-JsonString $lastShutdown.label)" },
-      "detail": { "stringValue": "$(Escape-JsonString $lastShutdown.detail)" },
+      "category": { "stringValue": "$(ConvertTo-EscapedJsonString $lastShutdown.category)" },
+      "label": { "stringValue": "$(ConvertTo-EscapedJsonString $lastShutdown.label)" },
+      "detail": { "stringValue": "$(ConvertTo-EscapedJsonString $lastShutdown.detail)" },
       $occurredAtField
     }
   }
@@ -412,17 +387,17 @@ try {
     $firestorePayload = @"
 {
   "fields": {
-    "client_id": { "stringValue": "$(Escape-JsonString $ClientId)" },
-    "client_name": { "stringValue": "$(Escape-JsonString $ClientName)" },
-    "delegation": { "stringValue": "$(Escape-JsonString $Delegation)" },
+    "client_id": { "stringValue": "$(ConvertTo-EscapedJsonString $ClientId)" },
+    "client_name": { "stringValue": "$(ConvertTo-EscapedJsonString $ClientName)" },
+    "delegation": { "stringValue": "$(ConvertTo-EscapedJsonString $Delegation)" },
     "zone": { "integerValue": $Zone },
-    "terminal_id": { "stringValue": "$(Escape-JsonString $computerName)" },
+    "terminal_id": { "stringValue": "$(ConvertTo-EscapedJsonString $computerName)" },
     "timestamp": { "stringValue": "$($localData.timestamp)" },
     "system": {
       "mapValue": {
         "fields": {
-          "ip_private": { "stringValue": "$(Escape-JsonString $localIp)" },
-          "ip_public": { "stringValue": "$(Escape-JsonString $publicIp)" },
+          "ip_private": { "stringValue": "$(ConvertTo-EscapedJsonString $localIp)" },
+          "ip_public": { "stringValue": "$(ConvertTo-EscapedJsonString $publicIp)" },
           "cpu_usage_percent": { "integerValue": $([int]$cpuLoad) },
           "ram_used_gb": { "doubleValue": $($usedRamGb.ToString($ci)) },
           "ram_total_gb": { "doubleValue": $($totalRamGb.ToString($ci)) },
@@ -431,11 +406,11 @@ try {
           "disk_c_free_gb": { "doubleValue": $($diskFreeGb.ToString($ci)) },
           "disk_c_used_gb": { "doubleValue": $($diskUsedGb.ToString($ci)) },
           "disk_c_percent_free": { "doubleValue": $($diskPercentFree.ToString($ci)) },
-          "sql_service_status": { "stringValue": "$(Escape-JsonString $sqlStatus)" },
+          "sql_service_status": { "stringValue": "$(ConvertTo-EscapedJsonString $sqlStatus)" },
           "print_spooler_jobs": { "integerValue": $spoolJobs },
           "uptime_hours": { "doubleValue": $($uptimeHours.ToString($ci)) },
-          "uptime_human": { "stringValue": "$(Escape-JsonString $uptimeHuman)" },
-          "uptime_formatted": { "stringValue": "$(Escape-JsonString $uptimeFormatted)" },
+          "uptime_human": { "stringValue": "$(ConvertTo-EscapedJsonString $uptimeHuman)" },
+          "uptime_formatted": { "stringValue": "$(ConvertTo-EscapedJsonString $uptimeFormatted)" },
           "last_shutdown": $lastShutdownFirestoreJson,
           "top_ram_processes": {
             "arrayValue": {
@@ -455,20 +430,22 @@ try {
 "@
 
     $apiUrl = "https://firestore.googleapis.com/v1/projects/$ProjectId/databases/(default)/documents/terminals/$docId"
-    
-    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    Invoke-RestMethod -Uri $apiUrl -Method Patch -Body ([System.Text.Encoding]::UTF8.GetBytes($firestorePayload)) -ContentType "application/json; charset=utf-8" -TimeoutSec 15
+    Invoke-RestMethod -Uri $apiUrl -Method Patch -Body ([System.Text.Encoding]::UTF8.GetBytes($firestorePayload)) -ContentType "application/json; charset=utf-8" -TimeoutSec 15 | Out-Null
 
     Write-AgentLog "OK: Snapshot enviado correctamente a Firestore (Doc: $docId)"
 
 } catch {
     $errDetail = $_.Exception.Message
     if ($_.Exception.Response) {
+        $reader = $null
         try {
             $stream = $_.Exception.Response.GetResponseStream()
             $reader = New-Object System.IO.StreamReader($stream)
             $errDetail = $reader.ReadToEnd()
-        } catch {}
+        } catch {
+        } finally {
+            if ($reader) { $reader.Dispose() }
+        }
     }
     Write-AgentLog "ERROR: $errDetail (Linea $($_.InvocationInfo.ScriptLineNumber))"
 }

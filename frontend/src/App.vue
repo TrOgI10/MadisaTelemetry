@@ -1,4 +1,4 @@
-﻿<script setup lang="ts">
+<script setup lang="ts">
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
 import { collection, onSnapshot, type Unsubscribe } from "firebase/firestore";
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
@@ -6,7 +6,7 @@ import { db, auth } from "./firebase";
 import TerminalCard from './components/TerminalCard.vue';
 import LoginView from './components/LoginView.vue';
 import ThemeToggle from './components/ThemeToggle.vue';
-import type { TerminalTelemetry, HealthStatus, LastShutdownInfo } from './types/telemetry';
+import type { TerminalTelemetry, HealthStatus, LastShutdownInfo, Delegation, SystemMetrics } from './types/telemetry';
 
 // Control de sesión y autenticación
 const currentUser = ref<User | null>(null);
@@ -29,10 +29,11 @@ watch([isMobileMenuOpen, selectedTerminalForModal], ([drawerOpen, modalData]) =>
 const selectedDelegation = ref<string>('TODAS');
 const searchQuery = ref<string>('');
 const statusFilter = ref<'all' | 'optimal' | 'attention'>('all');
-const delegations = ['TODAS', 'PALMA', 'MADRID', 'BARCELONA', 'IBIZA'];
+const delegations: readonly ('TODAS' | Delegation)[] = ['TODAS', 'PALMA', 'MADRID', 'BARCELONA', 'IBIZA', 'MENORCA'];
 
 const terminals = ref<TerminalTelemetry[]>([]);
 let unsubscribe: Unsubscribe | null = null;
+let unsubscribeAuth: Unsubscribe | null = null;
 
 // --- Variables y funciones de tiempo / desfase horario ---
 const clockSkewDetected = ref(false);
@@ -63,6 +64,19 @@ function detectClientClockSkew(rawTimestamp: any, referenceNowMs: number): boole
   const reportMs = parseTimestampMs(rawTimestamp);
   if (reportMs === null) return false;
   return Math.abs(reportMs - referenceNowMs) > CLOCK_SKEW_THRESHOLD_MS;
+}
+
+// Formatea de forma segura strings ISO, números epoch o Timestamps de Firestore
+function formatReportTime(rawTimestamp: any): string {
+  const ms = parseTimestampMs(rawTimestamp);
+  return ms !== null ? new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'N/A';
+}
+
+function formatShutdownDate(rawTimestamp: any): string {
+  const ms = parseTimestampMs(rawTimestamp);
+  return ms !== null
+    ? new Date(ms).toLocaleString([], { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })
+    : '';
 }
 
 // Normaliza de forma segura el motivo del último apagado/reinicio registrado en Windows
@@ -137,22 +151,31 @@ function checkClientClockSkew(list: TerminalTelemetry[]) {
   }
 }
 
+function applyTerminalEvaluation(terminal: TerminalTelemetry): TerminalTelemetry {
+  const refNowMs = getReferenceNowMs(terminal);
+  const evaluation = evaluateStatus(terminal.system, terminal.timestamp, refNowMs);
+  const hasClockSkew = detectClientClockSkew(terminal.timestamp, refNowMs);
+  return {
+    ...terminal,
+    status: evaluation.status,
+    isOffline: evaluation.isOffline,
+    hasClockSkew
+  };
+}
+
 function startTelemetryListener() {
   const terminalsCol = collection(db, 'terminals');
   unsubscribe = onSnapshot(terminalsCol, (snapshot) => {
     const mapped = snapshot.docs.map((docSnap) => {
       const data = docSnap.data();
       const rawTime = data.timestamp || data.last_seen;
-      const refNowMs = getReferenceNowMs(data);
-      const evaluation = evaluateStatus(data.system, rawTime, refNowMs);
-      const hasClockSkew = detectClientClockSkew(rawTime, refNowMs);
       const normalizedShutdown = normalizeLastShutdown(data.system);
 
-      const systemData = data.system
+      const systemData = (data.system
         ? { ...data.system, last_shutdown: normalizedShutdown }
-        : { last_shutdown: normalizedShutdown };
+        : { last_shutdown: normalizedShutdown }) as SystemMetrics;
 
-      return {
+      return applyTerminalEvaluation({
         id: docSnap.id,
         client_id: data.client_id,
         client_name: data.client_name,
@@ -163,11 +186,8 @@ function startTelemetryListener() {
         server_timestamp: data.server_timestamp,
         received_at: data.received_at,
         system: systemData,
-        database: data.database,
-        status: evaluation.status,
-        isOffline: evaluation.isOffline,
-        hasClockSkew
-      } as TerminalTelemetry;
+        database: data.database
+      });
     });
 
     terminals.value = mapped;
@@ -177,8 +197,26 @@ function startTelemetryListener() {
   });
 }
 
+async function handleVisibilityChange() {
+  if (document.visibilityState !== 'visible') return;
+  try {
+    const res = await fetch(`/index.html?t=${Date.now()}`, { method: 'HEAD' });
+    const etag = res.headers.get('ETag');
+    const savedEtag = localStorage.getItem('app_version_etag');
+
+    if (savedEtag && etag && savedEtag !== etag) {
+      localStorage.setItem('app_version_etag', etag);
+      window.location.reload();
+    } else if (etag) {
+      localStorage.setItem('app_version_etag', etag);
+    }
+  } catch {
+    // Error de red transitorio al comprobar versión; se reintentará en el próximo foco
+  }
+}
+
 onMounted(() => {
-  onAuthStateChanged(auth, (user) => {
+  unsubscribeAuth = onAuthStateChanged(auth, (user) => {
     currentUser.value = user;
     authChecking.value = false;
 
@@ -198,43 +236,20 @@ onMounted(() => {
   // Reevaluación periódica cada minuto para mantener sincronizada la detección offline y de desfase
   reevalInterval = window.setInterval(() => {
     if (terminals.value.length > 0) {
-      const updated = terminals.value.map((t) => {
-        const refNowMs = getReferenceNowMs(t);
-        const evaluation = evaluateStatus(t.system, t.timestamp, refNowMs);
-        const hasClockSkew = detectClientClockSkew(t.timestamp, refNowMs);
-        return {
-          ...t,
-          status: evaluation.status,
-          isOffline: evaluation.isOffline,
-          hasClockSkew
-        };
-      });
+      const updated = terminals.value.map(applyTerminalEvaluation);
       terminals.value = updated;
       checkClientClockSkew(updated);
     }
   }, 60 * 1000);
 
-  document.addEventListener('visibilitychange', async () => {
-    if (document.visibilityState === 'visible') {
-      try {
-        const res = await fetch(`/index.html?t=${Date.now()}`, { method: 'HEAD' });
-        const etag = res.headers.get('ETag');
-        const savedEtag = localStorage.getItem('app_version_etag');
-
-        if (savedEtag && etag && savedEtag !== etag) {
-          localStorage.setItem('app_version_etag', etag);
-          window.location.reload();
-        } else if (etag) {
-          localStorage.setItem('app_version_etag', etag);
-        }
-      } catch (e) {}
-    }
-  });
+  document.addEventListener('visibilitychange', handleVisibilityChange);
 });
 
 onUnmounted(() => {
+  if (unsubscribeAuth) unsubscribeAuth();
   if (unsubscribe) unsubscribe();
   if (reevalInterval !== null) clearInterval(reevalInterval);
+  document.removeEventListener('visibilitychange', handleVisibilityChange);
   document.body.style.overflow = '';
 });
 
@@ -615,7 +630,7 @@ const activeFilterLabel = computed(() => {
       <section v-else class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
         <TerminalCard
           v-for="terminal in filteredTerminals"
-          :key="terminal.client_id + '_' + terminal.terminal_id"
+          :key="terminal.id || `${terminal.client_id}_${terminal.terminal_id}`"
           :terminal="terminal"
           @select="selectedTerminalForModal = $event"
         />
@@ -714,7 +729,7 @@ const activeFilterLabel = computed(() => {
                 v-if="selectedTerminalForModal.system.last_shutdown.occurred_at"
                 class="font-mono text-[10px] opacity-75 shrink-0"
               >
-                {{ new Date(selectedTerminalForModal.system.last_shutdown.occurred_at).toLocaleString([], { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' }) }}
+                {{ formatShutdownDate(selectedTerminalForModal.system.last_shutdown.occurred_at) }}
               </span>
             </div>
 
@@ -781,7 +796,7 @@ const activeFilterLabel = computed(() => {
               <span>
                 Último reporte:
                 <strong class="font-mono text-slate-700 dark:text-slate-200">
-                  {{ selectedTerminalForModal.timestamp ? new Date(selectedTerminalForModal.timestamp).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : 'N/A' }}
+                  {{ formatReportTime(selectedTerminalForModal.timestamp) }}
                 </strong>
               </span>
             </div>

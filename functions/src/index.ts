@@ -1,4 +1,4 @@
-﻿import { onRequest } from "firebase-functions/v2/https";
+import { onRequest } from "firebase-functions/v2/https";
 import * as admin from "firebase-admin";
 
 admin.initializeApp();
@@ -24,7 +24,7 @@ export const reportTelemetry = onRequest(async (req, res) => {
   try {
     const payload = req.body;
 
-    if (!payload.client_id || !payload.terminal_id) {
+    if (!payload || typeof payload !== "object" || !payload.client_id || !payload.terminal_id) {
       res.status(400).send({ error: "Faltan campos obligatorios: client_id o terminal_id" });
       return;
     }
@@ -38,7 +38,7 @@ export const reportTelemetry = onRequest(async (req, res) => {
         client_id: payload.client_id,
         client_name: payload.client_name || "Cliente Sin Nombre",
         delegation: payload.delegation || "PALMA",
-        zone: payload.zone || 1,
+        zone: payload.zone ?? 1,
         terminal_id: payload.terminal_id,
         agent_version: payload.agent_version || "1.0.0",
         timestamp: payload.timestamp || new Date().toISOString(),

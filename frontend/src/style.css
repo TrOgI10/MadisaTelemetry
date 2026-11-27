@@ -9,6 +9,12 @@ body {
   color: #1e293b;
   width: 100%;
   transition: background-color 0.2s ease, color 0.2s ease;
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+body {
+  padding-bottom: env(safe-area-inset-bottom);
 }
 
 html.dark,
@@ -21,16 +27,6 @@ html.dark body {
 html::-webkit-scrollbar,
 body::-webkit-scrollbar {
   display: none;
-}
-
-html,
-body {
-  -ms-overflow-style: none;
-  scrollbar-width: none;
-}
-
-body {
-  padding-bottom: env(safe-area-inset-bottom);
 }
 
 .no-scrollbar::-webkit-scrollbar {
