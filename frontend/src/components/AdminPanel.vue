@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, computed, watch, onUnmounted } from 'vue';
+import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
 import {
   collection,
   doc,
@@ -47,6 +47,7 @@ watch(
 
 function selectTab(tab: AdminTab) {
   activeTab.value = tab;
+  closeUserMenu();
   emit('tab-change', tab);
 }
 
@@ -56,6 +57,26 @@ const usersError = ref('');
 const roleFeedback = ref('');
 const savingRole = ref(false);
 const showManualUidForm = ref(false);
+const openUserMenuUid = ref<string | null>(null);
+
+function toggleUserMenu(uid: string) {
+  openUserMenuUid.value = openUserMenuUid.value === uid ? null : uid;
+}
+
+function closeUserMenu() {
+  openUserMenuUid.value = null;
+}
+
+function handleDocumentKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape') {
+    closeUserMenu();
+  }
+}
+
+onMounted(() => {
+  document.addEventListener('click', closeUserMenu);
+  document.addEventListener('keydown', handleDocumentKeydown);
+});
 
 // Crear usuario nuevo directo en Firebase Authentication + Firestore
 const createEmail = ref('');
@@ -146,6 +167,8 @@ watch(
 
 onUnmounted(() => {
   stopUsersListener();
+  document.removeEventListener('click', closeUserMenu);
+  document.removeEventListener('keydown', handleDocumentKeydown);
 });
 
 const filteredDevices = computed(() => {
@@ -336,7 +359,7 @@ async function handleAddUserRole() {
           <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">
             {{
               activeTab === 'roles'
-                ? 'Alta de usuarios, asignación de roles ADMIN/USER, restablecimiento de contraseña y bloqueo de acceso sin entrar a Firebase Console.'
+                ? 'Alta de usuarios, roles y control de acceso.'
                 : 'Administración de equipos en Firestore, consolidación de duplicados y control de permisos.'
             }}
           </p>
@@ -571,7 +594,7 @@ async function handleAddUserRole() {
         <div>
           <h3 class="text-sm font-bold text-slate-900 dark:text-white">Gestión de Usuarios</h3>
           <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Crea cuentas nuevas directamente en Firebase Authentication, cambia roles (<code class="font-mono">ADMIN</code> / <code class="font-mono">USER</code>), envía restablecimientos de clave o bloquea accesos desde aquí.
+            Cuentas, roles y control de acceso.
           </p>
         </div>
         <button
@@ -597,7 +620,7 @@ async function handleAddUserRole() {
         class="bg-slate-50 dark:bg-slate-950/60 p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-3"
       >
         <div class="text-xs font-bold text-slate-800 dark:text-slate-200">
-          Crear nuevo usuario (sin salir de la web)
+          Crear nuevo usuario
         </div>
         <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
           <input
@@ -642,16 +665,16 @@ async function handleAddUserRole() {
       <div v-if="usersList.length === 0" class="text-xs text-slate-400 italic py-4 text-center">
         Cargando directorio de usuarios...
       </div>
-      <div v-else class="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden">
+      <div v-else class="divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-xl">
         <div
           v-for="u in usersList"
           :key="u.uid"
-          class="px-4 py-3 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 text-xs"
+          class="px-4 py-3 flex items-center justify-between gap-3 text-xs first:rounded-t-xl last:rounded-b-xl"
           :class="u.disabled ? 'bg-rose-50/30 dark:bg-rose-950/15 opacity-80' : ''"
         >
-          <div class="min-w-0">
-            <div class="font-semibold text-slate-900 dark:text-white truncate flex items-center gap-2 flex-wrap">
-              <span>{{ u.email || 'Sin correo' }}</span>
+          <div class="min-w-0 flex-1">
+            <div class="font-semibold text-slate-900 dark:text-white truncate flex items-center gap-1.5 flex-wrap">
+              <span class="truncate">{{ u.email || 'Sin correo' }}</span>
               <span v-if="u.display_name" class="text-[11px] font-normal text-slate-500 dark:text-slate-400">({{ u.display_name }})</span>
               <span v-if="u.uid === currentUserUid" class="text-[10px] text-[#1976d2] dark:text-blue-400 font-bold">(Tú)</span>
               <span
@@ -661,10 +684,10 @@ async function handleAddUserRole() {
                 Bloqueado
               </span>
             </div>
-            <div class="font-mono text-[10px] text-slate-400 truncate">UID: {{ u.uid }}</div>
+            <div class="font-mono text-[10px] text-slate-400 truncate mt-0.5">UID: {{ u.uid }}</div>
           </div>
 
-          <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <div class="flex items-center gap-2 shrink-0 relative">
             <span
               class="text-[10px] font-bold uppercase px-2 py-0.5 rounded border"
               :class="u.role === 'ADMIN'
@@ -676,36 +699,61 @@ async function handleAddUserRole() {
 
             <button
               type="button"
-              :disabled="savingRole || u.uid === currentUserUid"
-              @click="handleSaveUserRole(u.uid, u.email, u.role === 'ADMIN' ? 'USER' : 'ADMIN', Boolean(u.disabled))"
-              class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-[11px] font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-              :title="u.uid === currentUserUid ? 'No puedes degradar tu propio rol activo' : 'Cambiar rol'"
+              :disabled="savingRole"
+              :aria-expanded="openUserMenuUid === u.uid"
+              aria-haspopup="menu"
+              @click.stop="toggleUserMenu(u.uid)"
+              class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-[11px] font-semibold text-slate-700 dark:text-slate-200 cursor-pointer disabled:opacity-40"
             >
-              Cambiar a {{ u.role === 'ADMIN' ? 'USER' : 'ADMIN' }}
+              <span>Acciones</span>
+              <svg
+                class="w-3.5 h-3.5 transition-transform"
+                :class="openUserMenuUid === u.uid ? 'rotate-180' : ''"
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+                aria-hidden="true"
+              >
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 9l-7 7-7-7" />
+              </svg>
             </button>
 
-            <button
-              type="button"
-              :disabled="savingRole || !u.email"
-              @click="handleSendPasswordReset(u.email)"
-              class="px-2.5 py-1 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 text-[11px] font-semibold cursor-pointer disabled:opacity-40"
-              title="Enviar correo oficial para restablecer contraseña"
+            <div
+              v-if="openUserMenuUid === u.uid"
+              role="menu"
+              @click.stop
+              class="absolute right-0 top-full mt-1.5 w-48 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg z-30 py-1 text-[11px]"
             >
-              Restablecer clave
-            </button>
-
-            <button
-              type="button"
-              :disabled="savingRole || u.uid === currentUserUid"
-              @click="handleToggleUserDisabled(u)"
-              class="px-2.5 py-1 rounded-lg border text-[11px] font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-              :class="u.disabled
-                ? 'border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-100'
-                : 'border-rose-200 dark:border-rose-800 bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 hover:bg-rose-100'"
-              :title="u.uid === currentUserUid ? 'No puedes bloquear tu propia cuenta' : (u.disabled ? 'Reactivar acceso' : 'Bloquear acceso al sistema')"
-            >
-              {{ u.disabled ? 'Reactivar' : 'Bloquear' }}
-            </button>
+              <button
+                type="button"
+                role="menuitem"
+                :disabled="savingRole || u.uid === currentUserUid"
+                @click="() => { closeUserMenu(); void handleSaveUserRole(u.uid, u.email, u.role === 'ADMIN' ? 'USER' : 'ADMIN', Boolean(u.disabled)); }"
+                class="w-full text-left px-3 py-2 font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                Cambiar a {{ u.role === 'ADMIN' ? 'USER' : 'ADMIN' }}
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                :disabled="savingRole || !u.email"
+                @click="() => { closeUserMenu(); void handleSendPasswordReset(u.email); }"
+                class="w-full text-left px-3 py-2 font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                Restablecer clave
+              </button>
+              <div class="my-1 border-t border-slate-100 dark:border-slate-800"></div>
+              <button
+                type="button"
+                role="menuitem"
+                :disabled="savingRole || u.uid === currentUserUid"
+                @click="() => { closeUserMenu(); void handleToggleUserDisabled(u); }"
+                class="w-full text-left px-3 py-2 font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                :class="u.disabled ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'"
+              >
+                {{ u.disabled ? 'Reactivar acceso' : 'Bloquear acceso' }}
+              </button>
+            </div>
           </div>
         </div>
       </div>

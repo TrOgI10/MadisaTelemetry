@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import type { RecentReportEntry, TerminalTelemetry } from '../types/telemetry';
+import type { ChangeLogEntry, RecentReportEntry, TerminalTelemetry } from '../types/telemetry';
 import { RECENT_LIMIT_OPTIONS, type RecentLimit } from '../utils/recentActivity';
 import { getDelegationLabel, normalizeDelegation } from '../utils/delegations';
-import { formatRelativeTime, formatReportDateTime } from '../utils/telemetryEvaluation';
+import { fixMojibake, formatRelativeTime, formatReportDateTime } from '../utils/telemetryEvaluation';
 
 const props = defineProps<{
   entries: RecentReportEntry[];
@@ -21,6 +21,16 @@ const headerSubtitle = computed(() => {
   const scope = props.selectedDelegation === 'TODAS' ? 'todas las delegaciones' : `delegación ${props.selectedDelegation}`;
   return `Mostrando ${props.entries.length} de ${props.totalAvailable} en ${scope}`;
 });
+
+function isInternalChange(chg: ChangeLogEntry): boolean {
+  if (chg.field === 'client_name' || chg.field === 'delegation') return true;
+  const cleanSummary = fixMojibake(chg.summary).trim().toLowerCase();
+  return cleanSummary.startsWith('nombre interno:') || cleanSummary.startsWith('delegación:') || cleanSummary.startsWith('delegacion:');
+}
+
+function getVisibleChanges(changes: ChangeLogEntry[]): ChangeLogEntry[] {
+  return changes.filter((chg) => !isInternalChange(chg));
+}
 
 function getStatusText(t: TerminalTelemetry): string {
   if (t.isOffline) return 'Offline';
@@ -174,18 +184,18 @@ function getDotClasses(t: TerminalTelemetry): string {
               v-if="entry.terminal.system?.last_shutdown?.category === 'power_loss'"
               class="text-[10px] font-semibold px-2 py-0.5 rounded bg-amber-50 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border border-amber-200 dark:border-amber-800"
             >
-              ⚡ {{ entry.terminal.system.last_shutdown.label }}
+              ⚡ {{ fixMojibake(entry.terminal.system.last_shutdown.label) }}
             </span>
             <span
-              v-for="(chg, idx) in entry.changes"
+              v-for="(chg, idx) in getVisibleChanges(entry.changes)"
               :key="idx"
               class="text-[10px] font-medium px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 border border-slate-200 dark:border-slate-700"
               :title="chg.timestamp"
             >
-              {{ chg.summary }}
+              {{ fixMojibake(chg.summary) }}
             </span>
             <span
-              v-if="entry.changes.length === 0 && !entry.terminal.hasClockSkew && entry.terminal.system?.last_shutdown?.category !== 'power_loss'"
+              v-if="getVisibleChanges(entry.changes).length === 0 && !entry.terminal.hasClockSkew && entry.terminal.system?.last_shutdown?.category !== 'power_loss'"
               class="text-[10px] text-slate-400 dark:text-slate-500 italic"
             >
               Sin cambios recientes

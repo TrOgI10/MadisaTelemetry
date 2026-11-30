@@ -4,6 +4,53 @@ import { normalizeDelegation } from './delegations';
 export const CLOCK_SKEW_THRESHOLD_MS = 10 * 60 * 1000; // 10 minutos
 export const OFFLINE_THRESHOLD_MINUTES = 15;
 
+const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
+const WIN1252_EXTRA_BYTES: Record<string, number> = {
+  '€': 0x80, '‚': 0x82, 'ƒ': 0x83, '„': 0x84, '…': 0x85, '†': 0x86, '‡': 0x87,
+  'ˆ': 0x88, '‰': 0x89, 'Š': 0x8a, '‹': 0x8b, 'Œ': 0x8c, 'Ž': 0x8e, '‘': 0x91,
+  '’': 0x92, '“': 0x93, '”': 0x94, '•': 0x95, '–': 0x96, '—': 0x97, '˜': 0x98,
+  '™': 0x99, 'š': 0x9a, '›': 0x9b, 'œ': 0x9c, 'ž': 0x9e, 'Ÿ': 0x9f
+};
+const MOJIBAKE_SEQ_RE =
+  /[\u00C2-\u00DF][\u0080-\u00BF€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ]|[\u00E0-\u00EF][\u0080-\u00BF€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ]{2}|[\u00F0-\u00F4][\u0080-\u00BF€‚ƒ„…†‡ˆ‰Š‹ŒŽ‘’“”•–—˜™š›œžŸ]{3}/g;
+
+export function fixMojibake(raw: string | null | undefined): string {
+  if (!raw) return '';
+  return String(raw).replace(MOJIBAKE_SEQ_RE, (seq) => {
+    try {
+      const bytes = Uint8Array.from(seq, (ch) => WIN1252_EXTRA_BYTES[ch] ?? ch.charCodeAt(0));
+      return utf8Decoder.decode(bytes);
+    } catch {
+      return seq;
+    }
+  });
+}
+
+export function formatShutdownDetail(rawDetail: string | null | undefined, maxLength: number = 95): string {
+  let clean = fixMojibake(rawDetail).replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+
+  // Extraer solo el nombre del ejecutable/archivo cuando llega una ruta Windows o UNC larga
+  clean = clean.replace(/[A-Za-z]:\\(?:[^\\/:*?"<>|\r\n()]+\\)+([^\\/:*?"<>|\r\n()]+)/g, '$1');
+  clean = clean.replace(/\\\\[^\\/\r\n()]+\\(?:[^\\/:*?"<>|\r\n()]+\\)*([^\\/:*?"<>|\r\n()]+)/g, '$1');
+
+  // Quitar sufijo redundante de hostname dentro de paréntesis anidados, ej. (App.exe (HOST)) -> (App.exe)
+  clean = clean.replace(/\(([^()]+?)\s+\([A-Z0-9_-]{2,}\)\)/gi, '($1)');
+
+  // Resumir textos repetitivos del visor de eventos de Windows
+  clean = clean
+    .replace(/^Iniciado por proceso del sistema o aplicaci[oó]n\s*\(([^)]+)\)\.?$/i, 'Proceso o app: $1')
+    .replace(/^Mantenimiento o actualizaciones de Windows\s*\(([^)]+)\)\.?$/i, 'Actualizaciones Windows: $1')
+    .replace(/^Iniciado manualmente\s*\(([^)]+)\)\.?$/i, 'Manual: $1')
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (clean.length > maxLength) {
+    return `${clean.slice(0, maxLength - 1).trimEnd()}…`;
+  }
+  return clean;
+}
+
 export function parseTimestampMs(rawTimestamp: any): number | null {
   if (!rawTimestamp) return null;
   if (typeof rawTimestamp === 'number') {
@@ -90,8 +137,8 @@ export function normalizeLastShutdown(system: any): LastShutdownInfo | null {
   return {
     event_id: raw.event_id ?? null,
     category: raw.category ?? 'unknown',
-    label: String(raw.label),
-    detail: raw.detail ? String(raw.detail) : '',
+    label: fixMojibake(String(raw.label)).trim(),
+    detail: raw.detail ? formatShutdownDetail(String(raw.detail)) : '',
     occurred_at: raw.occurred_at ?? null
   };
 }

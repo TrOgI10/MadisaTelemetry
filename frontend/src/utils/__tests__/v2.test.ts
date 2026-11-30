@@ -5,7 +5,10 @@ import { normalizeDelegation, getDelegationLabel, DELEGATION_FILTER_OPTIONS } fr
 import {
   applyTerminalEvaluation,
   evaluateStatus,
+  fixMojibake,
+  formatShutdownDetail,
   hasGlobalClientClockSkew,
+  normalizeLastShutdown,
   parseTimestampMs
 } from '../telemetryEvaluation';
 import { buildRecentReportEntries, detectSessionChanges } from '../recentActivity';
@@ -358,4 +361,26 @@ test('userManagement: assigns ADMIN to a.trigo, jdileo, jafernandez and USER to 
   assert.equal(isInitialAdminUid('ggTYIsVk1xPDytgX71BeQC8cKPv2'), true);
   assert.equal(getDefaultRoleForUid('ExKCnMOFvsSjPO6q5t1x2HQKO0l2'), 'USER');
   assert.equal(getDefaultRoleForUid('unknown-uid'), 'USER');
+});
+
+test('telemetryEvaluation: fixes mojibake and compacts long Windows shutdown paths', () => {
+  assert.equal(fixMojibake('Iniciado por aplicaciÃ³n y pÃ©rdida de alimentaciÃ³n'), 'Iniciado por aplicación y pérdida de alimentación');
+  assert.equal(fixMojibake('Corte de luz / ApagÃ³n brusco'), 'Corte de luz / Apagón brusco');
+
+  const rawDetail =
+    'Iniciado por proceso del sistema o aplicaciÃ³n (C:\\Windows\\SystemApps\\Microsoft.Windows.StartMenuExperienceHost_cw5n1h2txyewy\\StartMenuExperienceHost.exe (VENTOSA-TPV)).';
+  const compact = formatShutdownDetail(rawDetail);
+  assert.equal(compact, 'Proceso o app: StartMenuExperienceHost.exe');
+
+  const normalized = normalizeLastShutdown({
+    last_shutdown: {
+      event_id: 1074,
+      category: 'software_planned',
+      label: 'Reinicio programado / App',
+      detail: rawDetail,
+      occurred_at: '2026-11-26T15:00:00Z'
+    }
+  });
+  assert.equal(normalized?.detail, 'Proceso o app: StartMenuExperienceHost.exe');
+  assert.equal(normalized?.label, 'Reinicio programado / App');
 });

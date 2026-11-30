@@ -1,16 +1,19 @@
 <script setup lang="ts">
 import type { TerminalTelemetry } from '../types/telemetry';
 import { getDelegationLabel, normalizeDelegation } from '../utils/delegations';
-import { formatReportTime, formatShutdownDate } from '../utils/telemetryEvaluation';
+import {
+  fixMojibake,
+  formatReportTime,
+  formatShutdownDate,
+  formatShutdownDetail
+} from '../utils/telemetryEvaluation';
 
 defineProps<{
   terminal: TerminalTelemetry | null;
-  isAdmin: boolean;
 }>();
 
 const emit = defineEmits<{
   (e: 'close'): void;
-  (e: 'request-delete', terminal: TerminalTelemetry): void;
 }>();
 </script>
 
@@ -57,9 +60,8 @@ const emit = defineEmits<{
                 · Terminal:
                 <span class="font-mono font-bold text-[#1976d2] dark:text-blue-400">{{ terminal.terminal_id }}</span>
               </p>
-              <p v-if="terminal.device_id || terminal.id" class="text-[10px] font-mono text-slate-400 mt-0.5">
-                ID Equipo: {{ terminal.device_id || terminal.id }}
-                <span v-if="terminal.agent_version"> · Agente v{{ terminal.agent_version }}</span>
+              <p v-if="terminal.agent_version" class="text-[10px] font-mono text-slate-400 mt-0.5">
+                Agente v{{ terminal.agent_version }}
               </p>
             </div>
             <button
@@ -94,23 +96,28 @@ const emit = defineEmits<{
           <!-- Último motivo de apagado / reinicio -->
           <div
             v-if="terminal.system?.last_shutdown?.label && terminal.system.last_shutdown.category !== 'unknown'"
-            class="mt-3 p-3 rounded-xl border text-xs flex items-start justify-between gap-3"
+            class="mt-3 p-3 rounded-xl border text-xs flex items-start justify-between gap-2.5 overflow-hidden"
             :class="terminal.system.last_shutdown.category === 'power_loss'
               ? 'bg-amber-50 dark:bg-amber-950/35 border-amber-300 dark:border-amber-800/70 text-amber-900 dark:text-amber-200'
               : 'bg-slate-50 dark:bg-slate-800/60 border-slate-200 dark:border-slate-700/60 text-slate-700 dark:text-slate-300'"
           >
-            <div class="min-w-0">
-              <div class="font-semibold flex items-center gap-1.5">
-                <span>{{ terminal.system.last_shutdown.category === 'power_loss' ? '⚡' : '🔄' }}</span>
-                <span>Último apagado/reinicio: {{ terminal.system.last_shutdown.label }}</span>
+            <div class="min-w-0 flex-1">
+              <div class="font-semibold flex items-start gap-1.5 min-w-0">
+                <span class="shrink-0">{{ terminal.system.last_shutdown.category === 'power_loss' ? '⚡' : '🔄' }}</span>
+                <span class="min-w-0 break-words [overflow-wrap:anywhere]">
+                  Último apagado/reinicio: {{ fixMojibake(terminal.system.last_shutdown.label) }}
+                </span>
               </div>
-              <p v-if="terminal.system.last_shutdown.detail" class="text-[11px] opacity-80 mt-0.5">
-                {{ terminal.system.last_shutdown.detail }}
+              <p
+                v-if="terminal.system.last_shutdown.detail"
+                class="text-[11px] opacity-80 mt-0.5 min-w-0 break-words [overflow-wrap:anywhere]"
+              >
+                {{ formatShutdownDetail(terminal.system.last_shutdown.detail) }}
               </p>
             </div>
             <span
               v-if="terminal.system.last_shutdown.occurred_at"
-              class="font-mono text-[10px] opacity-75 shrink-0"
+              class="font-mono text-[10px] opacity-75 shrink-0 whitespace-nowrap pt-0.5"
             >
               {{ formatShutdownDate(terminal.system.last_shutdown.occurred_at) }}
             </span>
@@ -247,36 +254,8 @@ const emit = defineEmits<{
             </div>
           </div>
 
-          <!-- Historial de cambios registrados en el documento -->
-          <div v-if="terminal.last_changes?.length" class="mt-4">
-            <h4 class="text-xs uppercase tracking-wider text-slate-500 dark:text-slate-400 font-semibold mb-2">
-              Últimos cambios del equipo
-            </h4>
-            <div class="space-y-1.5">
-              <div
-                v-for="(chg, idx) in terminal.last_changes.slice(0, 5)"
-                :key="idx"
-                class="flex items-center justify-between gap-2 text-xs bg-slate-50 dark:bg-slate-950/60 px-3 py-2 rounded-lg border border-slate-200 dark:border-slate-800"
-              >
-                <span class="text-slate-700 dark:text-slate-300 truncate">{{ chg.summary }}</span>
-                <span class="text-[10px] font-mono text-slate-400 shrink-0">
-                  {{ formatShutdownDate(chg.timestamp) }}
-                </span>
-              </div>
-            </div>
-          </div>
-
           <!-- Pie del modal -->
-          <div class="mt-6 pt-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
-            <button
-              v-if="isAdmin"
-              type="button"
-              @click="emit('request-delete', terminal)"
-              class="px-3.5 py-2 bg-rose-50 hover:bg-rose-100 dark:bg-rose-950/40 dark:hover:bg-rose-950/70 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 rounded-lg text-xs font-semibold transition-colors cursor-pointer"
-            >
-              Eliminar equipo
-            </button>
-            <div v-else></div>
+          <div class="mt-6 pt-4 border-t border-slate-200 dark:border-slate-800 flex items-center justify-end gap-3">
             <button
               type="button"
               @click="emit('close')"

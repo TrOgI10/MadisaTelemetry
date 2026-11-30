@@ -851,9 +851,7 @@ const activeFilterLabel = computed(() => {
     <!-- MODAL DE DETALLE COMPLETO DEL EQUIPO -->
     <TerminalDetailModal
       :terminal="selectedTerminalForModal"
-      :is-admin="isAdmin"
       @close="selectedTerminalForModal = null"
-      @request-delete="requestDeleteTerminal"
     />
 
     <!-- MODAL DE CONFIRMACIÓN DE BORRADO (Solo ADMIN) -->
