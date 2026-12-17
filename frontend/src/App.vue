@@ -4,6 +4,7 @@ import { collection, deleteDoc, doc, onSnapshot, setDoc, type Unsubscribe } from
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import { db, auth } from './firebase';
 import TerminalCard from './components/TerminalCard.vue';
+import ClientGroupCard from './components/ClientGroupCard.vue';
 import LoginView from './components/LoginView.vue';
 import ThemeToggle from './components/ThemeToggle.vue';
 import RecentActivitySection from './components/RecentActivitySection.vue';
@@ -24,6 +25,7 @@ import {
   type RecentLimit
 } from './utils/recentActivity';
 import { buildConsolidatedPrimaryPatch } from './utils/deduplication';
+import { groupTerminalsByExactClient } from './utils/clientGrouping';
 import type { ChangeLogEntry, SystemMetrics, TerminalTelemetry } from './types/telemetry';
 
 // Control de sesión, autenticación y rol (ADMIN / USER)
@@ -323,6 +325,21 @@ const filteredTerminals = computed(() => {
       (t.device_id && t.device_id.toLowerCase().includes(query))
     );
   });
+});
+
+// Agrupación por coincidencia exacta de nombre de cliente (client_id)
+const groupedFilteredClients = computed(() => {
+  return groupTerminalsByExactClient(filteredTerminals.value);
+});
+
+const multiTerminalGroups = computed(() => {
+  return groupedFilteredClients.value.filter((group) => group.isMultiTerminal);
+});
+
+const singleTerminalEntries = computed(() => {
+  return groupedFilteredClients.value
+    .filter((group) => !group.isMultiTerminal)
+    .map((group) => group.terminals[0]!);
 });
 
 // Últimos 10 / 25 / 50 registros y cambios para la pantalla principal
@@ -657,14 +674,14 @@ const activeFilterLabel = computed(() => {
         </div>
       </div>
 
-      <!-- CUENTA BLOQUEADA DESDE CONFIGURACIÓN -->
+      <!-- CUENTA INHABILITADA / BLOQUEADA DESDE CONFIGURACIÓN -->
       <div
         v-if="isDisabled"
         class="mt-8 bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-900/60 rounded-2xl p-8 text-center shadow-sm max-w-lg mx-auto"
       >
-        <h2 class="text-base font-bold text-rose-700 dark:text-rose-400">Acceso Deshabilitado</h2>
+        <h2 class="text-base font-bold text-rose-700 dark:text-rose-400">Acceso Inhabilitado / Bloqueado</h2>
         <p class="text-xs text-slate-500 dark:text-slate-400 mt-2">
-          Un administrador ha bloqueado el acceso de esta cuenta (<strong class="font-mono">{{ currentUser?.email }}</strong>). Contacta con soporte si necesitas reactivarla.
+          Un administrador ha inhabilitado y bloqueado el acceso de esta cuenta (<strong class="font-mono">{{ currentUser?.email }}</strong>). Contacta con soporte si necesitas rehabilitarla.
         </p>
         <button
           type="button"
@@ -807,6 +824,10 @@ const activeFilterLabel = computed(() => {
             <span>
               Mostrando <strong class="text-slate-800 dark:text-slate-200">{{ filteredTerminals.length }}</strong>
               {{ filteredTerminals.length === 1 ? 'equipo' : 'equipos' }}
+              <template v-if="multiTerminalGroups.length > 0">
+                en <strong class="text-slate-800 dark:text-slate-200">{{ groupedFilteredClients.length }}</strong>
+                {{ groupedFilteredClients.length === 1 ? 'cliente' : 'clientes' }}
+              </template>
               <template v-if="statusFilter !== 'all'"> en estado <strong>{{ activeFilterLabel }}</strong></template>
               <template v-if="selectedDelegation !== 'TODAS'"> ({{ selectedDelegation }})</template>
             </span>
@@ -837,14 +858,41 @@ const activeFilterLabel = computed(() => {
           </template>
         </section>
 
-        <section v-else class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-          <TerminalCard
-            v-for="terminal in filteredTerminals"
-            :key="terminal.id || `${terminal.client_id}_${terminal.terminal_id}`"
-            :terminal="terminal"
-            @select="selectedTerminalForModal = $event"
-          />
-        </section>
+        <div v-else class="space-y-6">
+          <!-- Clientes con múltiples equipos agrupados por nombre exacto -->
+          <section v-if="multiTerminalGroups.length > 0" class="space-y-3">
+            <div class="flex items-center justify-between">
+              <h2 class="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Clientes con múltiples equipos ({{ multiTerminalGroups.length }})
+              </h2>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 items-start">
+              <ClientGroupCard
+                v-for="group in multiTerminalGroups"
+                :key="group.key"
+                :group="group"
+                @select="selectedTerminalForModal = $event"
+              />
+            </div>
+          </section>
+
+          <!-- Equipos individuales -->
+          <section v-if="singleTerminalEntries.length > 0" class="space-y-3">
+            <div v-if="multiTerminalGroups.length > 0" class="flex items-center justify-between">
+              <h2 class="text-xs font-bold uppercase tracking-wider text-slate-500 dark:text-slate-400">
+                Equipos individuales ({{ singleTerminalEntries.length }})
+              </h2>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+              <TerminalCard
+                v-for="terminal in singleTerminalEntries"
+                :key="terminal.id || `${terminal.client_id}_${terminal.terminal_id}`"
+                :terminal="terminal"
+                @select="selectedTerminalForModal = $event"
+              />
+            </div>
+          </section>
+        </div>
       </template>
     </main>
 

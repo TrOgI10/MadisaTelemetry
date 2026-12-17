@@ -14,6 +14,11 @@ import {
 import { buildRecentReportEntries, detectSessionChanges } from '../recentActivity';
 import { buildConsolidatedPrimaryPatch, findDuplicateGroups } from '../deduplication';
 import { getDefaultRoleForUid, INITIAL_AUTH_DIRECTORY, isInitialAdminUid } from '../userManagement';
+import {
+  groupTerminalsByExactClient,
+  isExactClientMatch,
+  normalizeExactClientKey
+} from '../clientGrouping';
 import type { ChangeLogEntry, TerminalTelemetry } from '../../types/telemetry';
 
 test('delegations: normalizes short codes and legacy names including Menorca (MAH)', () => {
@@ -383,4 +388,93 @@ test('telemetryEvaluation: fixes mojibake and compacts long Windows shutdown pat
   });
   assert.equal(normalized?.detail, 'Proceso o app: StartMenuExperienceHost.exe');
   assert.equal(normalized?.label, 'Reinicio programado / App');
+});
+
+test('clientGrouping: groups strictly by exact client name without merging partial matches', () => {
+  assert.equal(normalizeExactClientKey('  Social  '), 'social');
+  assert.equal(isExactClientMatch('Social', ' SOCIAL '), true);
+  assert.equal(isExactClientMatch('Social', 'Social Night Club'), false);
+  assert.equal(isExactClientMatch('', ''), false);
+
+  const baseSystem = {
+    cpu_usage_percent: 10,
+    ram_used_gb: 2,
+    ram_total_gb: 8,
+    disk_c_percent_free: 50,
+    sql_service_status: 'Running'
+  };
+
+  const groups = groupTerminalsByExactClient([
+    {
+      id: 'DEV-SC-1',
+      client_id: 'SOCIAL',
+      client_name: 'TPV3',
+      delegation: 'PMI',
+      terminal_id: 'SC-TPV3',
+      status: 'green',
+      isOffline: false,
+      system: baseSystem
+    },
+    {
+      id: 'DEV-SC-2',
+      client_id: ' social ',
+      client_name: 'SERVER',
+      delegation: 'PMI',
+      terminal_id: 'SC-SERVER',
+      status: 'green',
+      isOffline: false,
+      system: baseSystem
+    },
+    {
+      id: 'DEV-SNC-1',
+      client_id: 'Social Night Club',
+      client_name: 'TPV1',
+      delegation: 'PMI',
+      terminal_id: 'SNC-TPV1',
+      status: 'green',
+      isOffline: false,
+      system: baseSystem
+    },
+    {
+      id: 'DEV-SB-1',
+      client_id: 'SON BRULL',
+      client_name: 'SERVER GRANDE',
+      delegation: 'PMI',
+      terminal_id: 'SONBRULLSERVER',
+      status: 'green',
+      isOffline: false,
+      system: baseSystem
+    },
+    {
+      id: 'DEV-SB-2',
+      client_id: 'SON BRULL',
+      client_name: 'SERVER PEQUEÑO',
+      delegation: 'PMI',
+      terminal_id: 'DESKTOP-0985N8B',
+      status: 'amber',
+      isOffline: false,
+      system: baseSystem
+    }
+  ]);
+
+  assert.equal(groups.length, 3);
+
+  const socialGroup = groups.find((g) => g.key === 'social');
+  const socialNightClubGroup = groups.find((g) => g.key === 'social night club');
+  const sonBrullGroup = groups.find((g) => g.key === 'son brull');
+
+  assert.ok(socialGroup);
+  assert.equal(socialGroup.isMultiTerminal, true);
+  assert.equal(socialGroup.terminals.length, 2);
+  assert.equal(socialGroup.worstStatus, 'green');
+  assert.deepEqual(socialGroup.terminals.map((t) => t.terminal_id), ['SC-SERVER', 'SC-TPV3']);
+
+  assert.ok(socialNightClubGroup);
+  assert.equal(socialNightClubGroup.isMultiTerminal, false);
+  assert.equal(socialNightClubGroup.terminals.length, 1);
+
+  assert.ok(sonBrullGroup);
+  assert.equal(sonBrullGroup.isMultiTerminal, true);
+  assert.equal(sonBrullGroup.terminals.length, 2);
+  assert.equal(sonBrullGroup.worstStatus, 'amber');
 });

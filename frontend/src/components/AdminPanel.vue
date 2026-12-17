@@ -2,6 +2,7 @@
 import { ref, computed, watch, onMounted, onUnmounted } from 'vue';
 import {
   collection,
+  deleteDoc,
   doc,
   onSnapshot,
   setDoc,
@@ -58,6 +59,10 @@ const roleFeedback = ref('');
 const savingRole = ref(false);
 const showManualUidForm = ref(false);
 const openUserMenuUid = ref<string | null>(null);
+const userToDelete = ref<UserProfile | null>(null);
+const deleteUserConfirmed = ref(false);
+const deletingUser = ref(false);
+const deleteUserError = ref('');
 
 function toggleUserMenu(uid: string) {
   openUserMenuUid.value = openUserMenuUid.value === uid ? null : uid;
@@ -70,6 +75,7 @@ function closeUserMenu() {
 function handleDocumentKeydown(e: KeyboardEvent) {
   if (e.key === 'Escape') {
     closeUserMenu();
+    cancelDeleteUser();
   }
 }
 
@@ -224,7 +230,7 @@ async function handleSaveUserRole(
       payload.display_name = displayName.trim();
     }
     await setDoc(doc(db, 'users', cleanUid), payload, { merge: true });
-    roleFeedback.value = `Permisos actualizados para ${cleanEmail || cleanUid} (${disabled ? 'Deshabilitado' : role}).`;
+    roleFeedback.value = `Permisos actualizados para ${cleanEmail || cleanUid} (${disabled ? 'Inhabilitado / Bloqueado' : role}).`;
   } catch (err: any) {
     usersError.value = err?.message || 'Error guardando usuario en Firestore.';
   } finally {
@@ -236,6 +242,42 @@ async function handleToggleUserDisabled(user: UserProfile) {
   if (!props.isAdmin || user.uid === props.currentUserUid) return;
   const nextDisabled = !Boolean(user.disabled);
   await handleSaveUserRole(user.uid, user.email, user.role, nextDisabled);
+}
+
+function requestDeleteUser(user: UserProfile) {
+  if (!props.isAdmin || user.uid === props.currentUserUid) return;
+  closeUserMenu();
+  deleteUserError.value = '';
+  deleteUserConfirmed.value = false;
+  userToDelete.value = user;
+}
+
+function cancelDeleteUser() {
+  if (deletingUser.value) return;
+  userToDelete.value = null;
+  deleteUserConfirmed.value = false;
+  deleteUserError.value = '';
+}
+
+async function confirmDeleteUser() {
+  const target = userToDelete.value;
+  if (!props.isAdmin || !target || target.uid === props.currentUserUid || !deleteUserConfirmed.value || deletingUser.value) {
+    return;
+  }
+  deletingUser.value = true;
+  deleteUserError.value = '';
+  usersError.value = '';
+  roleFeedback.value = '';
+  try {
+    await deleteDoc(doc(db, 'users', target.uid));
+    roleFeedback.value = `Usuario ${target.email || target.uid} eliminado de Firestore. Recuerda eliminar también su cuenta en Firebase Console → Authentication si procede.`;
+    userToDelete.value = null;
+    deleteUserConfirmed.value = false;
+  } catch (err: any) {
+    deleteUserError.value = err?.message || 'No se pudo eliminar el usuario en Firestore.';
+  } finally {
+    deletingUser.value = false;
+  }
 }
 
 async function handleCreateAuthUser() {
@@ -359,7 +401,7 @@ async function handleAddUserRole() {
           <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">
             {{
               activeTab === 'roles'
-                ? 'Alta de usuarios, roles y control de acceso.'
+                ? 'Alta de usuarios, roles, inhabilitación y baja de registros.'
                 : 'Administración de equipos en Firestore, consolidación de duplicados y control de permisos.'
             }}
           </p>
@@ -594,7 +636,7 @@ async function handleAddUserRole() {
         <div>
           <h3 class="text-sm font-bold text-slate-900 dark:text-white">Gestión de Usuarios</h3>
           <p class="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Cuentas, roles y control de acceso.
+            Cuentas, roles, inhabilitación y eliminación.
           </p>
         </div>
         <button
@@ -669,19 +711,23 @@ async function handleAddUserRole() {
         <div
           v-for="u in usersList"
           :key="u.uid"
-          class="px-4 py-3 flex items-center justify-between gap-3 text-xs first:rounded-t-xl last:rounded-b-xl"
-          :class="u.disabled ? 'bg-rose-50/30 dark:bg-rose-950/15 opacity-80' : ''"
+          class="px-4 py-3 flex items-center justify-between gap-3 text-xs first:rounded-t-xl last:rounded-b-xl relative"
+          :class="[
+            u.disabled ? 'bg-rose-50/40 dark:bg-rose-950/20' : '',
+            openUserMenuUid === u.uid ? 'z-40' : 'z-0'
+          ]"
         >
           <div class="min-w-0 flex-1">
             <div class="font-semibold text-slate-900 dark:text-white truncate flex items-center gap-1.5 flex-wrap">
-              <span class="truncate">{{ u.email || 'Sin correo' }}</span>
+              <span class="truncate" :class="u.disabled ? 'text-slate-600 dark:text-slate-300' : ''">{{ u.email || 'Sin correo' }}</span>
               <span v-if="u.display_name" class="text-[11px] font-normal text-slate-500 dark:text-slate-400">({{ u.display_name }})</span>
               <span v-if="u.uid === currentUserUid" class="text-[10px] text-[#1976d2] dark:text-blue-400 font-bold">(Tú)</span>
               <span
                 v-if="u.disabled"
-                class="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-950/60 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800"
+                class="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-rose-100 dark:bg-rose-950/80 text-rose-700 dark:text-rose-200 border border-rose-200 dark:border-rose-700"
+                title="Usuario inhabilitado / acceso bloqueado"
               >
-                Bloqueado
+                Inhabilitado
               </span>
             </div>
             <div class="font-mono text-[10px] text-slate-400 truncate mt-0.5">UID: {{ u.uid }}</div>
@@ -722,14 +768,14 @@ async function handleAddUserRole() {
               v-if="openUserMenuUid === u.uid"
               role="menu"
               @click.stop
-              class="absolute right-0 top-full mt-1.5 w-48 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 shadow-lg z-30 py-1 text-[11px]"
+              class="absolute right-0 top-full mt-1.5 w-48 rounded-xl bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-600 shadow-2xl ring-1 ring-black/5 dark:ring-white/10 z-50 py-1 text-[11px]"
             >
               <button
                 type="button"
                 role="menuitem"
                 :disabled="savingRole || u.uid === currentUserUid"
                 @click="() => { closeUserMenu(); void handleSaveUserRole(u.uid, u.email, u.role === 'ADMIN' ? 'USER' : 'ADMIN', Boolean(u.disabled)); }"
-                class="w-full text-left px-3 py-2 font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                class="w-full text-left px-3 py-2 font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700/80 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 Cambiar a {{ u.role === 'ADMIN' ? 'USER' : 'ADMIN' }}
               </button>
@@ -738,20 +784,33 @@ async function handleAddUserRole() {
                 role="menuitem"
                 :disabled="savingRole || !u.email"
                 @click="() => { closeUserMenu(); void handleSendPasswordReset(u.email); }"
-                class="w-full text-left px-3 py-2 font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                class="w-full text-left px-3 py-2 font-medium text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-700/80 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 Restablecer clave
               </button>
-              <div class="my-1 border-t border-slate-100 dark:border-slate-800"></div>
+              <div class="my-1 border-t border-slate-200 dark:border-slate-700"></div>
               <button
                 type="button"
                 role="menuitem"
-                :disabled="savingRole || u.uid === currentUserUid"
+                :disabled="savingRole || deletingUser || u.uid === currentUserUid"
                 @click="() => { closeUserMenu(); void handleToggleUserDisabled(u); }"
-                class="w-full text-left px-3 py-2 font-semibold hover:bg-slate-50 dark:hover:bg-slate-800 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
-                :class="u.disabled ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'"
+                class="w-full text-left px-3 py-2 font-semibold cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                :class="u.disabled
+                  ? 'text-emerald-700 dark:text-emerald-300 hover:bg-emerald-50 dark:hover:bg-emerald-950/60'
+                  : 'text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/60'"
               >
-                {{ u.disabled ? 'Reactivar acceso' : 'Bloquear acceso' }}
+                {{ u.disabled ? 'Rehabilitar acceso' : 'Inhabilitar / Bloquear' }}
+              </button>
+              <button
+                v-if="isAdmin"
+                type="button"
+                role="menuitem"
+                :disabled="savingRole || deletingUser || u.uid === currentUserUid"
+                :title="u.uid === currentUserUid ? 'No puedes eliminar tu propio usuario activo' : 'Eliminar usuario de Firestore'"
+                @click="requestDeleteUser(u)"
+                class="w-full text-left px-3 py-2 font-semibold text-rose-700 dark:text-rose-300 hover:bg-rose-50 dark:hover:bg-rose-950/60 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+              >
+                Eliminar usuario
               </button>
             </div>
           </div>
@@ -802,5 +861,89 @@ async function handleAddUserRole() {
         </form>
       </div>
     </div>
+
+    <!-- Modal de confirmación para eliminar usuario (Solo ADMIN) -->
+    <Teleport to="body">
+      <div
+        v-if="userToDelete && isAdmin"
+        class="fixed inset-0 z-[60] bg-black/70 backdrop-blur-sm flex items-center justify-center p-4"
+        @click.self="cancelDeleteUser"
+      >
+        <div class="bg-white dark:bg-slate-900 border border-rose-200 dark:border-rose-900/70 rounded-2xl w-full max-w-md p-6 shadow-2xl">
+          <div class="flex items-start gap-3">
+            <div class="w-10 h-10 rounded-xl bg-rose-100 dark:bg-rose-950/60 text-rose-600 dark:text-rose-400 flex items-center justify-center shrink-0">
+              <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+              </svg>
+            </div>
+            <div>
+              <h3 class="text-base font-bold text-slate-900 dark:text-white">
+                Eliminar usuario de Firestore
+              </h3>
+              <p class="text-xs text-slate-500 dark:text-slate-400 mt-1">
+                Esta acción eliminará el registro de rol y perfil del usuario en Firestore.
+              </p>
+            </div>
+          </div>
+
+          <div class="mt-4 p-3.5 rounded-xl bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 text-xs space-y-1.5">
+            <div class="flex justify-between gap-2">
+              <span class="text-slate-500">Correo:</span>
+              <span class="font-bold text-slate-900 dark:text-white truncate">{{ userToDelete.email || 'Sin correo' }}</span>
+            </div>
+            <div v-if="userToDelete.display_name" class="flex justify-between gap-2">
+              <span class="text-slate-500">Nombre:</span>
+              <span class="font-medium text-slate-700 dark:text-slate-300 truncate">{{ userToDelete.display_name }}</span>
+            </div>
+            <div class="flex justify-between gap-2">
+              <span class="text-slate-500">Rol / Estado:</span>
+              <span class="font-semibold text-slate-700 dark:text-slate-300">
+                {{ userToDelete.role }}{{ userToDelete.disabled ? ' · Inhabilitado' : '' }}
+              </span>
+            </div>
+            <div class="flex justify-between gap-2">
+              <span class="text-slate-500">UID:</span>
+              <span class="font-mono text-[11px] text-slate-600 dark:text-slate-400 truncate">{{ userToDelete.uid }}</span>
+            </div>
+          </div>
+
+          <div class="mt-3 p-3 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-300 text-[11px]">
+            <strong>Aviso sobre Firebase Authentication:</strong> Al no existir un backend con Admin SDK en este proyecto, la cuenta de acceso en Firebase Auth no se borra desde el navegador. Si deseas revocar también sus credenciales de inicio de sesión, elimínala desde <strong>Firebase Console → Authentication</strong> (o inhabilítala antes aquí).
+          </div>
+
+          <label class="mt-4 flex items-start gap-2.5 text-xs text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+            <input
+              v-model="deleteUserConfirmed"
+              type="checkbox"
+              class="mt-0.5 rounded border-slate-300 text-rose-600 focus:ring-rose-500"
+            />
+            <span>Confirmo que deseo eliminar el registro de <strong>{{ userToDelete.email || userToDelete.uid }}</strong> de Firestore.</span>
+          </label>
+
+          <div v-if="deleteUserError" class="mt-3 p-2.5 rounded-lg bg-rose-50 dark:bg-rose-950/50 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-xs">
+            {{ deleteUserError }}
+          </div>
+
+          <div class="mt-5 flex items-center justify-end gap-2.5">
+            <button
+              type="button"
+              @click="cancelDeleteUser"
+              :disabled="deletingUser"
+              class="px-4 py-2 rounded-lg text-xs font-semibold bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors cursor-pointer disabled:opacity-50"
+            >
+              Cancelar
+            </button>
+            <button
+              type="button"
+              @click="confirmDeleteUser"
+              :disabled="!deleteUserConfirmed || deletingUser"
+              class="px-4 py-2 rounded-lg text-xs font-semibold bg-rose-600 hover:bg-rose-700 text-white transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            >
+              {{ deletingUser ? 'Eliminando...' : 'Eliminar usuario' }}
+            </button>
+          </div>
+        </div>
+      </div>
+    </Teleport>
   </section>
 </template>

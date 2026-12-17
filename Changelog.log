@@ -1,0 +1,161 @@
+================================================================================
+MADISA TELEMETRY SUITE - CHANGELOG
+================================================================================
+Proyecto : Madisa Telemetry Suite
+Fecha    : 2026-12-17
+Estado   : v2.0.0 (rama main)
+
+--------------------------------------------------------------------------------
+2026-12-17 - Agrupacion exacta de clientes, gestion de usuarios y fixes UI
+--------------------------------------------------------------------------------
+[CREADO]
+- Se anadio la utilidad de agrupacion por coincidencia exacta del nombre de
+  cliente para evitar mezclar clientes similares como "Social" y
+  "Social Night Club" (clientGrouping.ts).
+- Se creo el componente de tarjeta para clientes con multiples equipos,
+  manteniendo la estetica del panel y el acceso directo al modal de cada
+  terminal, con foco en Clientes Optimos (ClientGroupCard.vue, App.vue).
+- Se anadio la opcion "Eliminar usuario" exclusiva para perfiles ADMIN con
+  modal de confirmacion explicita, proteccion contra auto-borrado y aviso
+  sobre Firebase Console -> Authentication (AdminPanel.vue, firestore.rules).
+- Se agregaron pruebas unitarias para validar la agrupacion exacta de clientes
+  (v2.test.ts).
+
+[MEJORADO]
+- Se estructuro la vista de resultados (especialmente en Optimos) separando
+  los clientes agrupados de los equipos individuales sin alterar los
+  contadores, filtros ni el buscador (App.vue).
+- Se reforzo el flujo de inhabilitacion y rehabilitacion de usuarios con
+  etiquetas claras "Inhabilitado / Bloqueado", pantalla de acceso bloqueado y
+  validacion de reglas en Firestore (AdminPanel.vue, App.vue, firestore.rules).
+
+[ARREGLADO]
+- Se corrigio el solapamiento (contexto de apilamiento y z-index) y el bajo
+  contraste del menu desplegable "Acciones" en usuarios inhabilitados,
+  asegurando lectura nitida de "Rehabilitar acceso" y el resto de opciones
+  sobre las filas inferiores (AdminPanel.vue).
+
+--------------------------------------------------------------------------------
+2026-11-30 - Limpieza visual del modal, tarjetas y panel de usuarios
+--------------------------------------------------------------------------------
+[MEJORADO]
+- Se condensaron las acciones de cada fila de usuario (cambio de rol,
+  restablecimiento de clave y bloqueo) dentro de un menu desplegable compacto
+  "Acciones", reduciendo texto redundante (AdminPanel.vue).
+- Se simplifico el modal de detalle eliminando el boton "Eliminar equipo",
+  el bloque "Ultimos cambios del equipo" y el identificador interno visible
+  "ID Equipo" (TerminalDetailModal.vue, App.vue).
+- Se ocultaron las etiquetas de cambios internos de nombre o delegacion en
+  las tarjetas del listado principal (RecentActivitySection.vue).
+- Se agregaron pruebas unitarias para saneado de textos y formato de apagados
+  (v2.test.ts).
+
+[ARREGLADO]
+- Se corrigio la decodificacion de caracteres rotos tipo mojibake
+  (por ejemplo "aplicación" a "aplicacion") y se resumieron rutas largas de
+  Windows en el aviso de ultimo apagado/reinicio para evitar desbordes
+  visuales en movil (telemetryEvaluation.ts, TerminalDetailModal.vue,
+  TerminalCard.vue, RecentActivitySection.vue).
+
+--------------------------------------------------------------------------------
+2026-11-27 - Madisa Telemetry Suite v2.0.0 y agente autonomo (.exe)
+--------------------------------------------------------------------------------
+[CREADO]
+- Se implemento el empaquetador de ejecutable Windows y la autoinstalacion
+  autonoma en C:\Madisa\Telemetry con asistente interactivo, tarea programada,
+  parametro de desinstalacion y consola dinamica Win32 (agent/build-exe.ps1,
+  agent/agent-snapshot.ps1, agent/install-agent.bat).
+- Se anadio el identificador unico persistente device_id para identificar cada
+  equipo en Firestore y evitar registros duplicados al cambiar de hostname o
+  nombre interno (agent/agent-snapshot.ps1, agent/config.json).
+- Se creo el Panel de Control y Configuracion web exclusivo para administradores
+  con gestion de equipos, deteccion/consolidacion de duplicados y alta de
+  usuarios en Firebase Authentication sin cerrar sesion (AdminPanel.vue,
+  DeleteTerminalModal.vue, adminAuthUsers.ts, deduplication.ts).
+- Se implemento el control de roles ADMIN/USER, reglas de seguridad compatibles
+  con el plan Firebase Spark y el directorio inicial de cuentas (useUserRole.ts,
+  userManagement.ts, firestore.rules, firebase.json, .firebaserc).
+- Se anadio el listado principal de ultimos 10 / 25 / 50 registros y cambios
+  recientes, junto al modal de detalle completo del equipo y la suite inicial
+  de tests v2 (RecentActivitySection.vue, recentActivity.ts,
+  TerminalDetailModal.vue, delegations.ts, telemetryEvaluation.ts, v2.test.ts).
+
+[MEJORADO]
+- Se estandarizaron las delegaciones a codigos cortos (BCN, PMI, IBZ, MAD y
+  MAH para Menorca) con normalizacion retrocompatible en agente, frontend y
+  Cloud Functions (delegations.ts, agent-snapshot.ps1, functions/src/index.ts).
+- Se actualizo la documentacion del proyecto para la version v2.0.0 (README.md).
+- Se purgaron archivos obsoletos de configuracion de Tailwind v3, imagenes
+  duplicadas y datos de prueba antiguos (frontend/, agent/).
+
+[ARREGLADO]
+- Se corrigio la llamada a una funcion inexistente en el escapado JSON del
+  agente PowerShell, se anadieron guardas contra divisiones por cero en
+  metricas de RAM/disco y se liberaron correctamente recursos HTTP
+  (agent/agent-snapshot.ps1).
+- Se corrigio la deteccion de estado Offline basada en timestamp de servidor,
+  la deduplicacion de cambios repetidos y la limpieza de listeners en el
+  desmontaje de la aplicacion (App.vue, telemetryEvaluation.ts).
+- Se agrego validacion defensiva de peticiones en la Cloud Function de
+  ingesta de telemetria (functions/src/index.ts).
+
+--------------------------------------------------------------------------------
+2026-11-19 a 2026-11-26 - Apagados, desfase horario y filtros
+--------------------------------------------------------------------------------
+[CREADO]
+- Se implemento la captura en Windows de los eventos del visor del sistema
+  (41, 6008, 1074, 1076 y 6006) para informar el motivo del ultimo apagado o
+  reinicio en tarjetas y modal (agent-snapshot.ps1, App.vue, TerminalCard.vue,
+  telemetry.ts).
+- Se anadio la deteccion de desfase horario tanto a nivel global como por
+  terminal con indicador visual en tarjetas y aviso en pantalla (App.vue,
+  TerminalCard.vue, telemetry.ts).
+- Se agrego el buscador principal de equipos y los filtros interactivos por
+  estado (Total, Optimos, Atencion Requerida) y delegacion (App.vue).
+
+[MEJORADO]
+- Se configuro la reevaluacion periodica cada minuto del estado de los equipos
+  para detectar desconexiones sin depender de nuevos eventos (App.vue).
+- Se actualizaron la imagen corporativa de cabecera y ajustes visuales de las
+  tarjetas (App.vue, TerminalCard.vue, index.html, madisaLogo.jpg).
+
+[ARREGLADO]
+- Se eliminaron caracteres invisibles y se corrigieron errores tipograficos en
+  mensajes de estado y avisos del sistema (agent-snapshot.ps1, App.vue,
+  LoginView.vue, TerminalCard.vue, ThemeToggle.vue, functions/src/index.ts).
+
+--------------------------------------------------------------------------------
+2026-11-05 a 2026-11-16 - Rediseno Tailwind, tema claro/oscuro y autenticacion
+--------------------------------------------------------------------------------
+[CREADO]
+- Se implemento la pantalla de inicio de sesion y la proteccion del dashboard
+  mediante Firebase Authentication (LoginView.vue, App.vue, firebase.ts).
+- Se anadio el selector de modo claro/oscuro y su persistencia de tema
+  (ThemeToggle.vue, useTheme.ts).
+- Se incorporo la captura y visualizacion de la IP publica del equipo junto a
+  la infraestructura inicial de actualizacion automatica del agente e
+  instalador con tarea programada (agent-snapshot.ps1, install-agent.bat,
+  MadisaTelemetryAgent.xml, config.json, App.vue, telemetry.ts).
+
+[MEJORADO]
+- Se redisenaron el dashboard, login y tarjetas con Tailwind CSS y se adapto la
+  interfaz a navegadores moviles iOS/iPhone con soporte de safe-area (App.vue,
+  LoginView.vue, TerminalCard.vue, style.css, index.html).
+- Se eliminaron archivos legacy y configuraciones duplicadas sin uso (backend/,
+  configuraciones Firebase antiguas e iconos previos).
+
+--------------------------------------------------------------------------------
+2026-10-30 a 2026-11-02 - Inicio del proyecto y conexion con Firebase
+--------------------------------------------------------------------------------
+[CREADO]
+- Se inicializo el repositorio con el agente PowerShell de recoleccion de
+  metricas del sistema y SQL Server (agent/agent-snapshot.ps1).
+- Se creo la aplicacion web base en Vue 3, Vite, TypeScript y Tailwind CSS con
+  la primera tarjeta de terminal y tipos de telemetria (frontend/, App.vue,
+  TerminalCard.vue, telemetry.ts).
+- Se configuro Firebase Hosting, Firestore y la Cloud Function inicial de
+  recepcion de telemetria (firebase.json, .firebaserc, functions/src/index.ts,
+  firebase.ts).
+- Se anadio el manifiesto PWA y los iconos/logos para Apple y escritorio
+  (manifest.json, index.html).
+================================================================================
